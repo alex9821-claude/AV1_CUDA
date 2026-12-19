@@ -1,0 +1,56 @@
+# Architecture notes
+
+## Per-frame flow (`av1c_encode_frame`)
+
+1. **Frame type**: first frame (or every `keyint`) is a key frame, otherwise an inter frame whose only reference
+   (`LAST`, slot 0) is the previous reconstruction.
+2. **Motion search** (inter only): `backend->me_sad16` produces one full-pel vector per 16x16 block. This is the
+   stage that runs on the GPU when `use_cuda` is set. Source and reference stay on the host for now.
+3. **Tile coding** (`tile_encode`): one tile, 64x64 superblocks split to 8x8. For each 8x8 block, in coding order:
+   predict (intra DC or motion compensated) -> residual -> forward DCT (float) -> quantize -> **bit-exact integer
+   inverse** -> reconstruct, and write all syntax elements through the range coder. Reconstruction feeds the next
+   block's prediction, which is why this loop is sequential.
+4. **Packaging** (`obu.c`): temporal delimiter, sequence header on key frames, one OBU_FRAME with header + tile data.
+5. **Reference update**: the reconstruction is copied to the reference buffer.
+
+## The mirror principle
+
+An AV1 decoder is the specification. Everything the encoder writes must be paired with an encoder-side
+computation that yields **the same pixels the decoder will produce**, otherwise predictions drift and the
+decoder desynchronises. Concretely:
+
+* The forward transform may be floating point (the decoder never sees it) but the inverse used for
+  reconstruction is `invtx.c`, a bit-exact integer port.
+* Every context derivation (partition, skip, is_inter, reference, MV mode, coefficients) must match the spec
+  exactly. They are ported from SVT-AV1 (see `NOTICE`) and validated by decoding with dav1d.
+* Motion compensation clamps reference coordinates to the *true* frame size, not the 8-aligned padded size.
+
+## Invariants the current code relies on
+
+* All motion vectors are even (1/4 pel) because `allow_high_precision_mv = 0`; this makes precision-lowering a no-op.
+* Inter frames use `error_resilient_mode = 1`: CDFs reset to defaults every frame, no state carried between frames.
+* Every inter block uses reference `LAST`. This is why the "extra search" step of the MV candidate list is omitted;
+  it must be implemented before intra blocks or additional references appear in inter frames.
+* Chroma is not coded: chroma `all_zero` flags are written for coded blocks and the chroma reconstruction is the prediction.
+* Frame dimensions need not be multiples of 8, but the coded area is padded to 8; the encoder replicates edge
+  pixels of the source into the padding.
+
+## Adding a coding tool (checklist)
+
+1. Read the spec section and the corresponding SVT-AV1 code (`Source/Lib/Codec/`).
+2. Add the syntax *and* its encoder-side reconstruction in the same change.
+3. If it needs default CDFs or constant tables, add them to `tools/gen_cdf_tables.py` rather than typing numbers.
+4. Extend `tests/stress_dav1d.py` if the tool introduces a new mode, and make a debug switch that forces the
+   tool to be used often (like `--random-mv`) so rare syntax paths are exercised.
+5. `ctest` must pass, including under `-DAV1C_SANITIZE=ON`. Commit with a message saying what was verified.
+
+## GPU/CPU split and what comes next
+
+The closed prediction loop is sequential inside a tile, so the GPU is used for *open-loop* work that reads only
+source (and previous reconstruction) pixels: motion search today; candidate intra modes, SATD costs, lookahead
+and scene-cut detection next. Closed-loop reconstruction can move to the GPU as a wavefront (blocks on the same
+anti-diagonal are independent) or per tile once multi-tile is supported. Inter frames parallelise best because
+prediction reads reference frames rather than neighbouring reconstruction.
+
+`kernel_backend` (`src/kernels.h`) is the seam: each GPU stage has a CPU twin in `kernels_ref.c`, and
+`tests/test_kernels.c` requires them to agree exactly.
