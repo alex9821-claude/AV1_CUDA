@@ -1,0 +1,15 @@
+av1cuda
+=======
+This project is released under the BSD 3-Clause Clear License (see LICENSE) together with the
+Alliance for Open Media Patent License 1.0 (see PATENTS.md), the same terms as SVT-AV1.
+
+It contains material derived from SVT-AV1 (https://gitlab.com/AOMediaCodec/SVT-AV1), which is
+itself derived from libaom, both Copyright (c) Alliance for Open Media and the respective
+authors, under the same license:
+
+  src/cdf_tables.h, src/qtables.h, src/interp_tables.h   generated from SVT-AV1 by tools/gen_cdf_tables.py
+  src/invtx.c            inverse DCT4/DCT8 and the 2-D driver, ported from inv_transforms.c
+  src/tile.c (MV stack)  the reference-MV candidate search, ported from adaptive_mv_pred.c
+  src/tile.c (coeffs)    coefficient syntax and contexts, following entropy_coding.c / coefficients.c
+
+The AV1 bitstream specification is the normative reference for everything else.

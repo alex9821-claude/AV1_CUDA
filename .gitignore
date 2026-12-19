@@ -1,0 +1,8 @@
+build*/
+*.o
+*.ivf
+*.yuv
+*.y4m
+__pycache__/
+.cache/
+compile_commands.json
