@@ -1,0 +1,9 @@
+prefix=${pcfiledir}/@AV1C_PC_RELROOT@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: av1cuda
+Description: CUDA-accelerated AV1 encoder library
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lav1cuda
+Cflags: -I${includedir}

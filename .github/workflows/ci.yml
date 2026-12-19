@@ -1,0 +1,21 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    strategy: { matrix: { sanitize: [OFF, ON] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake build-essential python3-pip
+      - run: pip install av numpy
+      - run: cmake -S . -B build -DAV1C_WITH_CUDA=OFF -DAV1C_SANITIZE=${{ matrix.sanitize }}
+      - run: cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure
+  cuda-compile:     # compile-only: GitHub runners have no GPU. Catches CUDA build errors for Pascal and newer.
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y cmake build-essential
+      - run: cmake -S . -B build -DAV1C_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES="61;75;86;89"
+      - run: cmake --build build -j
