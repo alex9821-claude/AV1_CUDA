@@ -20,7 +20,7 @@ def main():
     for (w, h) in sizes:
         for kind in ('smooth', 'edges', 'noise', 'static', 'subpel'):
             for q in (1, 30, 100, 220):
-                for flags in ([], ['--random-mv'], ['--keyint', '3']):
+                for flags in ([], ['--random-mv'], ['--keyint', '3'], ['--keyint', '1']):
                     make(w, h, kind, Y4M, 5)
                     r = subprocess.run([CLI, Y4M, '-q', str(q), '-o', IVF, '--recon', YUV] + EXTRA + flags,
                                        env=ENV, capture_output=True, text=True)
