@@ -451,10 +451,13 @@ static int mv_bits(int dr, int dc) {                            /* rough rate pr
     return b;
 }
 
-enum { M_NEW, M_GLOBAL, M_NEAREST };
+enum { M_NEW, M_GLOBAL, M_NEAREST, M_NEAR };
+static int drl_ctx(const MvStack *st, int idx) {         /* av1_drl_ctx */
+    int a = st->s[idx].w >= REF_CAT_LEVEL, b = st->s[idx + 1].w >= REF_CAT_LEVEL;
+    return (a && b) ? 0 : a ? 1 : !b ? 2 : 0;
+}
 /* inter_frame_mode_info() for a single-reference inter block: skip, is_inter, reference, mode, MV. */
-static void write_inter_mode_info(T *t, int r, int c, int skip, const MvStack *st, int mode, int mvr, int mvc) {
-    int pr = st->n ? st->s[0].r : 0, pc = st->n ? st->s[0].c : 0;
+static void write_inter_mode_info(T *t, int r, int c, int skip, const MvStack *st, int mode, int ref_idx, int mvr, int mvc) {
     /* ---- syntax: inter_frame_mode_info ---- */
     int sctx = (r > 0 ? MI(t->skip, r - 1, c) : 0) + (c > 0 ? MI(t->skip, r, c - 1) : 0);
     ec_symbol(&t->ec, skip, t->skipc[sctx], 2);
@@ -468,15 +471,35 @@ static void write_inter_mode_info(T *t, int r, int c, int skip, const MvStack *s
     ec_symbol(&t->ec, mode == M_NEW ? 0 : 1, t->newmv[st->newmv_ctx], 2);
     if (mode != M_NEW) {
         ec_symbol(&t->ec, mode == M_GLOBAL ? 0 : 1, t->zeromv[st->zero_ctx], 2);
-        if (mode != M_GLOBAL) ec_symbol(&t->ec, 0, t->refmv[st->ref_ctx], 2);          /* NEARESTMV */
-    } else {
-        if (st->n > 1) {                                                               /* drl_mode = 0: RefMvIdx 0 */
-            int w0 = st->s[0].w, w1 = st->s[1].w;
-            int dctx = (w0 >= REF_CAT_LEVEL && w1 >= REF_CAT_LEVEL) ? 0 : (w0 >= REF_CAT_LEVEL) ? 1 : (w1 < REF_CAT_LEVEL) ? 2 : 0;
-            ec_symbol(&t->ec, 0, t->drl[dctx], 2);
+        if (mode != M_GLOBAL) {
+            ec_symbol(&t->ec, mode == M_NEAR ? 1 : 0, t->refmv[st->ref_ctx], 2);       /* NEARESTMV / NEARMV */
+            if (mode == M_NEAR) for (int idx = 1; idx < 3; idx++) if (st->n > idx + 1) {   /* drl_mode: RefMvIdx 1..3 */
+                ec_symbol(&t->ec, ref_idx > idx, t->drl[drl_ctx(st, idx)], 2);
+                if (ref_idx == idx) break;
+            }
         }
+    } else {
+        for (int idx = 0; idx < 2; idx++) if (st->n > idx + 1) {                       /* drl_mode: RefMvIdx 0..2 */
+            ec_symbol(&t->ec, ref_idx > idx, t->drl[drl_ctx(st, idx)], 2);
+            if (ref_idx == idx) break;
+        }
+        int pr = ref_idx < st->n ? st->s[ref_idx].r : 0, pc = ref_idx < st->n ? st->s[ref_idx].c : 0;
         write_mv_diff(t, mvr - pr, mvc - pc);
     }
+}
+
+/* Classify an MV against the candidate stack: picks the cheapest way to signal it and returns a rate estimate (bits). */
+static int classify_mv(const MvStack *st, int mvr, int mvc, int *mode, int *ref_idx) {
+    if (mvr == 0 && mvc == 0) { *mode = M_GLOBAL; *ref_idx = 0; return 1; }
+    for (int k = 0; k < st->n && k < 4; k++)
+        if (st->s[k].r == mvr && st->s[k].c == mvc) { *ref_idx = k; *mode = k ? M_NEAR : M_NEAREST; return k ? 3 + k : 2; }
+    int best = 1 << 30, bi = 0, lim = st->n < 3 ? st->n : 3; if (lim < 1) lim = 1;
+    for (int k = 0; k < lim; k++) {
+        int pr = k < st->n ? st->s[k].r : 0, pc = k < st->n ? st->s[k].c : 0;
+        int b = mv_bits(mvr - pr, mvc - pc) + k;
+        if (b < best) { best = b; bi = k; }
+    }
+    *mode = M_NEW; *ref_idx = bi; return 6 + best;
 }
 
 static void code_block_inter(T *t, int r, int c) {
@@ -484,28 +507,39 @@ static void code_block_inter(T *t, int r, int c) {
     const int x = c * 4, y = r * 4, rs = j->recon_stride[0];
     uint8_t *rec = j->recon[0] + (size_t)y * rs + x;
     MvStack st; find_mv_stack(t, r, c, 2, 2, &st);
-    int pr = st.n ? st.s[0].r : 0, pc = st.n ? st.s[0].c : 0;
-    /* candidate MVs (1/8 pel, all even): zero, nearest, motion-search result; test mode picks randomly */
-    int cr[4], cc[4], nc = 0;
-    cr[nc] = 0; cc[nc++] = 0;
-    if (st.n) { cr[nc] = pr; cc[nc++] = pc; }
-    if (j->me_mvx) { int bi = (r >> 2) * j->me_bw + (c >> 2); cr[nc] = j->me_mvy[bi] * 8; cc[nc++] = j->me_mvx[bi] * 8; }
-    int mvr = 0, mvc = 0;
-    if (j->debug_random_mv) {
+    int mvr = 0, mvc = 0, mode = M_GLOBAL, ref_idx = 0;
+    const int nlim = st.n < 4 ? st.n : 4;
+    if (j->debug_random_mv) {                       /* test mode: arbitrary MVs, stack entries and predictors */
         uint32_t k = rnd(t) % 10;
         if (k < 2) { mvr = mvc = 0; }
-        else if (k < 4 && st.n) { mvr = pr; mvc = pc; }
+        else if (k < 5 && nlim) { int i = (int)(rnd(t) % (uint32_t)nlim); mvr = st.s[i].r; mvc = st.s[i].c; }
         else { int rg = k < 8 ? 40 : 300; mvr = ((int)(rnd(t) % (2 * rg + 1)) - rg) * 2; mvc = ((int)(rnd(t) % (2 * rg + 1)) - rg) * 2; }
+        classify_mv(&st, mvr, mvc, &mode, &ref_idx);
+        if (mode == M_NEW && st.n) ref_idx = (int)(rnd(t) % (uint32_t)(st.n < 3 ? st.n : 3));   /* any predictor is legal */
     } else {
-        int best = 1 << 30; uint8_t p8[64];
-        int lam = t->acq / 8 + 1;
-        for (int k = 0; k < nc; k++) {
-            mc_block(j->ref[0], j->ref_stride[0], j->width, j->height, x, y, 8, 8, cr[k], cc[k], 0, 0, p8, 8);
-            int cost = sad8(t, x, y, p8) + lam * ((cr[k] == 0 && cc[k] == 0) ? 1 : (st.n && cr[k] == pr && cc[k] == pc) ? 2 : mv_bits(cr[k] - pr, cc[k] - pc));
-            if (cost < best) { best = cost; mvr = cr[k]; mvc = cc[k]; }
+        int cr[8], cc[8], nc = 0;                   /* candidates: zero, stack entries, full-pel motion search */
+        cr[nc] = 0; cc[nc++] = 0;
+        for (int k = 0; k < nlim; k++) { cr[nc] = st.s[k].r; cc[nc++] = st.s[k].c; }
+        if (j->me_mvx) { int bi = (r >> 2) * j->me_bw + (c >> 2); cr[nc] = j->me_mvy[bi] * 8; cc[nc++] = j->me_mvx[bi] * 8; }
+        const int lam = t->acq / 8 + 1;
+        int best = 1 << 30;
+        uint8_t p8[64];
+#define EVAL(R, C) do { int m_, i_; int bits_ = classify_mv(&st, (R), (C), &m_, &i_); \
+            mc_block(j->ref[0], j->ref_stride[0], j->width, j->height, x, y, 8, 8, (R), (C), 0, 0, p8, 8); \
+            int cost_ = sad8(t, x, y, p8) + lam * bits_; \
+            if (cost_ < best) { best = cost_; mvr = (R); mvc = (C); } } while (0)
+        for (int k = 0; k < nc; k++) EVAL(cr[k], cc[k]);
+        for (int step = 4; step >= 2; step >>= 1) {     /* quarter-pel refinement: 1/2 pel then 1/4 pel, 8 neighbours */
+            int br = mvr, bc = mvc;
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                if (!dy && !dx) continue;
+                int R = br + dy * step, C = bc + dx * step;
+                if (abs(R) < 8000 && abs(C) < 8000) EVAL(R, C);
+            }
         }
+#undef EVAL
+        classify_mv(&st, mvr, mvc, &mode, &ref_idx);
     }
-    int mode = (mvr == 0 && mvc == 0) ? M_GLOBAL : (st.n && mvr == pr && mvc == pc) ? M_NEAREST : M_NEW;
     /* prediction: luma into recon, chroma into recon (chroma residual is not coded yet) */
     mc_block(j->ref[0], j->ref_stride[0], j->width, j->height, x, y, 8, 8, mvr, mvc, 0, 0, rec, rs);
     for (int p = 1; p < 3; p++)
@@ -513,7 +547,7 @@ static void code_block_inter(T *t, int r, int c) {
                  j->recon[p] + (size_t)(y >> 1) * j->recon_stride[p] + (x >> 1), j->recon_stride[p]);
     Q q[3]; int skip = do_residual(t, r, c, q);
 
-    write_inter_mode_info(t, r, c, skip, &st, mode, mvr, mvc);
+    write_inter_mode_info(t, r, c, skip, &st, mode, ref_idx, mvr, mvc);
     write_residual(t, r, c, q, skip, 1);
     for (int dr = 0; dr < 2; dr++) for (int dc = 0; dc < 2; dc++) {
         MI(t->skip, r + dr, c + dc) = (uint8_t)skip; MI(t->ymode, r + dr, c + dc) = 0;
@@ -521,7 +555,7 @@ static void code_block_inter(T *t, int r, int c) {
         MiMv *m = &MVAT(r + dr, c + dc); m->inter = 1; m->r = (int16_t)mvr; m->c = (int16_t)mvc; m->newmv = mode == M_NEW;
     }
     j->inter_blocks++; j->skip_blocks += skip;
-    j->newmv_blocks += mode == M_NEW; j->nearest_blocks += mode == M_NEAREST; j->zero_blocks += mode == M_GLOBAL;
+    j->newmv_blocks += mode == M_NEW; j->nearest_blocks += mode == M_NEAREST || mode == M_NEAR; j->zero_blocks += mode == M_GLOBAL;
 }
 
 /* ===================== large (16/32/64) inter blocks without residual ===================== */
@@ -578,7 +612,7 @@ static LargeDec decide_large(T *t, int r, int c, int n4) {
 static void emit_large(T *t, int r, int c, int n4, const LargeDec *d) {
     int pr = d->st.n ? d->st.s[0].r : 0, pc = d->st.n ? d->st.s[0].c : 0;
     int mode = (d->mvr == 0 && d->mvc == 0) ? M_GLOBAL : (d->st.n && d->mvr == pr && d->mvc == pc) ? M_NEAREST : M_NEW;
-    write_inter_mode_info(t, r, c, 1, &d->st, mode, d->mvr, d->mvc);
+    write_inter_mode_info(t, r, c, 1, &d->st, mode, 0, d->mvr, d->mvc);
     reset_ctx(t, r, c, n4);
     int lg = 0; while ((1 << lg) < n4) lg++;
     for (int dr = 0; dr < n4; dr++) for (int dc = 0; dc < n4; dc++) {
@@ -588,7 +622,7 @@ static void emit_large(T *t, int r, int c, int n4, const LargeDec *d) {
     }
     tile_job *j = t->job;
     j->inter_blocks++; j->skip_blocks++; j->large_blocks++;
-    j->newmv_blocks += mode == M_NEW; j->nearest_blocks += mode == M_NEAREST; j->zero_blocks += mode == M_GLOBAL;
+    j->newmv_blocks += mode == M_NEW; j->nearest_blocks += mode == M_NEAREST || mode == M_NEAR; j->zero_blocks += mode == M_GLOBAL;
 }
 
 static void decode_partition(T *t, int r, int c, int n4) {
