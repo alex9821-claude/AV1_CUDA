@@ -6,7 +6,8 @@
    (`LAST`, slot 0) is the previous reconstruction.
 2. **Motion search** (inter only): `backend->me_sad16` produces one full-pel vector per 16x16 block. This is the
    stage that runs on the GPU when `use_cuda` is set. Source and reference stay on the host for now.
-3. **Tile coding** (`tile_encode`): one tile, 64x64 superblocks split to 8x8. For each 8x8 block, in coding order:
+3. **Tile coding** (`tile_encode`): one tile, 64x64 superblocks. In inter frames each 16/32/64 node first tries a single
+   residual-free block (`decide_large`); otherwise it splits down to 8x8. For each 8x8 block, in coding order:
    predict (intra DC or motion compensated) -> residual -> forward DCT (float) -> quantize -> **bit-exact integer
    inverse** -> reconstruct, and write all syntax elements through the range coder. Reconstruction feeds the next
    block's prediction, which is why this loop is sequential.
