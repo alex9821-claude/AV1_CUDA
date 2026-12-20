@@ -18,13 +18,13 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 | Area | State |
 |---|---|
 | Bitstream (sequence/frame headers, OBUs, range coder, CDF adaptation, IVF output) | verified vs dav1d |
-| Intra frames: 8x8 DC prediction, 8x8 DCT, coefficient coding | verified (luma only) |
-| Inter frames: single reference, NEWMV/NEARESTMV/GLOBALMV, quarter-pel MC, full-pel search | verified (luma only) |
+| Intra frames: 8x8 DC prediction (luma 8x8 + chroma 4x4 transforms), coefficient coding | verified |
+| Inter frames: single reference, NEWMV/NEARESTMV/GLOBALMV, quarter-pel luma and 1/8-pel chroma MC, full-pel search | verified |
 | Motion search on the GPU (CUDA) | written, **not yet run on a GPU** (see [`docs/GPU_TESTING.md`](docs/GPU_TESTING.md)) |
-| Chroma residual, larger blocks, other intra modes, loop filters, rate control, FFmpeg | not implemented |
+| Larger blocks, other intra modes, loop filters, rate control, FFmpeg | not implemented |
 
 On a clip with global motion, inter coding is ~64% smaller than all-intra at slightly higher PSNR.
-Chroma is currently predicted but not coded, so real colour video will decode with poor chroma.
+Chroma is coded (4x4 transforms per 8x8 luma block) and checked against dav1d in all three planes.
 
 ## Build (Linux)
 
@@ -99,7 +99,7 @@ carry the sequence header).
 import numpy as np, av1cuda            # needs libav1cuda on LD_LIBRARY_PATH or AV1CUDA_LIB=/path/libav1cuda.so
 enc = av1cuda.Encoder(1280, 720, qindex=100, cuda=True, keyint=60, me_range=32)
 r = enc.encode_frame(y, u, v)          # uint8 arrays: (720,1280), (360,640), (360,640)
-r["packet"], r["key"], r["psnr_y"], r["me_ms"]
+r["packet"], r["key"], r["psnr_y"], r["psnr_u"], r["psnr_v"], r["me_ms"]
 ```
 
 The wrapper checks at import that its ctypes structs match the C header's sizes.
@@ -112,7 +112,7 @@ ctest --test-dir build --output-on-failure
 
 * `kernels`: unit tests for the CPU reference kernels; with CUDA built, also compares the CUDA motion search with the CPU one (must be identical).
 * `dav1d_bitexact`: encodes a matrix of sizes, contents, quantizers and modes (motion search, random MVs, periodic key frames),
-  decodes each with dav1d (via PyAV) and requires the decoded luma to equal the encoder's reconstruction exactly, frame by frame.
+  decodes each with dav1d (via PyAV) and requires all three decoded planes to equal the encoder's reconstruction exactly, frame by frame.
   This is the real correctness gate: any mistake in a syntax element, context or prediction desynchronises the decoder and fails it.
 * `scripts/gpu_selftest.sh`: the GPU validation procedure, see [`docs/GPU_TESTING.md`](docs/GPU_TESTING.md).
 
@@ -139,7 +139,7 @@ More detail, including the invariants to preserve when adding coding tools, is i
 
 ## Limitations
 
-8-bit 4:2:0 only; frame size >= 16x16; 8x8 blocks, DCT only; luma residual only; one reference frame;
+8-bit 4:2:0 only; frame size >= 16x16; 8x8 blocks, DCT only; one reference frame;
 no in-loop filters, rate control or multi-threading. Not a drop-in replacement for libaom/SVT-AV1/NVENC yet.
 
 ## License and credits
