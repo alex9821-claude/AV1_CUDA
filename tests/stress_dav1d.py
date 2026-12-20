@@ -18,7 +18,7 @@ def main():
     sizes = [(64, 64), (100, 70), (200, 130), (72, 40), (136, 200), (320, 192)]
     fails = total = 0
     for (w, h) in sizes:
-        for kind in ('smooth', 'edges', 'noise', 'static'):
+        for kind in ('smooth', 'edges', 'noise', 'static', 'subpel'):
             for q in (1, 30, 100, 220):
                 for flags in ([], ['--random-mv'], ['--keyint', '3']):
                     make(w, h, kind, Y4M, 5)
