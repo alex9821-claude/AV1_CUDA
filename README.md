@@ -10,7 +10,7 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 
 > **Status: early but verified.** The bitstreams are real AV1: every stream this encoder produces is
 > checked to decode in [dav1d](https://code.videolan.org/videolan/dav1d) to *exactly* the picture the encoder
-> reconstructed, across a 288-configuration stress matrix. Coverage of AV1's toolset is still narrow, so
+> reconstructed, across a 360-configuration stress matrix. Coverage of AV1's toolset is still narrow, so
 > compression efficiency is far from production encoders. See [`docs/STATUS.md`](docs/STATUS.md).
 
 ## What works today
@@ -19,7 +19,7 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 |---|---|
 | Bitstream (sequence/frame headers, OBUs, range coder, CDF adaptation, IVF output) | verified vs dav1d |
 | Intra frames: 8x8 DC prediction (luma 8x8 + chroma 4x4 transforms), coefficient coding | verified |
-| Inter frames: single reference, 8x8 coded blocks plus 16/32/64 skip blocks, NEWMV/NEARESTMV/GLOBALMV, quarter-pel luma and 1/8-pel chroma MC, full-pel search | verified |
+| Inter frames: single reference, 8x8 coded blocks plus 16/32/64 skip blocks, NEWMV/NEARESTMV/NEARMV/GLOBALMV, quarter-pel luma and 1/8-pel chroma MC, full-pel GPU/CPU search + CPU quarter-pel refinement, NEARMV/DRL | verified |
 | Motion search on the GPU (CUDA) | written, **not yet run on a GPU** (see [`docs/GPU_TESTING.md`](docs/GPU_TESTING.md)) |
 | Larger blocks, other intra modes, loop filters, rate control, FFmpeg | not implemented |
 

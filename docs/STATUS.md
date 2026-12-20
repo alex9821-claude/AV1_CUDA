@@ -6,7 +6,7 @@
 - README, `docs/ARCHITECTURE.md`, `docs/GPU_TESTING.md`, `NOTICE`/`LICENSE`/`PATENTS.md`.
 - Test gates: unit tests, dav1d bit-exact matrix (also run under ASan+UBSan), compile-only CUDA CI job, `scripts/gpu_selftest.sh`.
 
-Gate for everything marked VERIFIED: `python3 tests/stress_dav1d.py` (288 configs: 6 sizes x 4 contents x 4 q
+Gate for everything marked VERIFIED: `python3 tests/stress_dav1d.py` (360 configs: 6 sizes x 5 contents x 4 q
 x {motion search, random MVs, periodic keyframes}, 5 frames each) must report all configs bit-exact against
 dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after every change.
 
@@ -18,6 +18,9 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
   MV coding, sub-pel MC (luma 8-tap quarter-pel; chroma 4-tap at 1/8-pel positions, forced by the half-pel chroma motion in the test clips), off-frame references, inter tx type, skip.
 - Large inter blocks (16x16, 32x32, 64x64, no residual): chosen only when one MV predicts the block so well that all its 8x8/4x4
   transform blocks quantize to zero. MV stack exercised at all sizes (random-MV mode forces them). ~48% smaller on static-background content.
+- NEARMV and NEWMV with DRL predictor selection (stack entries 0..3), MV classification/rate estimate, quarter-pel refinement
+  (1/2 then 1/4 pel, 8 neighbours) around the best candidate: 21% smaller on sub-pixel motion at higher PSNR. Random-MV mode picks arbitrary
+  stack entries/predictors so the DRL syntax is exercised.
 - Motion search through the backend interface, CPU implementation. Real motion: 64% smaller than all-intra.
 - C API + CLI + Python wrapper (struct sizes checked at import via `av1c_abi_size`).
 
@@ -31,7 +34,7 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 1. Coded (non-skip) blocks above 8x8 and transform sizes/types above 8x8 (16/32/64-point DCT, rectangular, ADST, identity).
 2. Intra modes beyond DC (directional, smooth, Paeth, CfL, palette) and intra blocks inside inter frames
    (then re-check the MV-stack "extra search", which is skipped today because every candidate is LAST).
-3. Inter tools: sub-pel motion search, NEARMV/drl>0, multiple references, bidirectional/compound, order hints,
+3. Inter tools: multiple references, bidirectional/compound, order hints,
    temporal MVs, OBMC/warped motion, switchable interp filters.
 4. In-loop filters: deblocking, CDEF, loop restoration (all disabled; frame header says so).
 5. RDO/mode decision, rate control, lookahead, scene-cut; multi-tile and threading.
@@ -41,5 +44,6 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 ## Known limitations / assumptions
 - 8-bit 4:2:0, even MVs only (allow_high_precision_mv = 0), error-resilient inter frames (no CDF carry-over between frames).
 - Chroma: DC prediction only (no CfL), 4x4 DCT only.
+- Large (16/32/64) blocks only use zero/nearest/ME vectors and no residual; sub-pel refinement is CPU-side.
 - Frame width/height >= 16. qindex 1..255 (lossless not supported).
 - Float forward DCT (encoder-side only); the inverse is the bit-exact integer one.

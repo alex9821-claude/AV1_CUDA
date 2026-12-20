@@ -21,7 +21,7 @@ It builds for exactly your GPU's compute capability and runs four stages, loggin
 |---|---|---|
 | 1 kernel tests | CUDA motion search vs the CPU reference at ranges 4, 8, 16, 32; CUDA DCT/quant vs CPU | `identical to cpu`, DCT output within 1 level |
 | 2 encode equivalence | encodes a clip with and without `--cuda` | output files byte-identical (the GPU path must not change the bitstream) |
-| 3 dav1d stress | the full 288-config matrix with `--cuda` | every config bit-exact |
+| 3 dav1d stress | the full 360-config matrix with `--cuda` | every config bit-exact |
 | 4 timing | 720p, range 32, per-frame motion-search ms, CPU vs CUDA | informational |
 
 If stage 2 fails but stage 1 passes, the likely culprit is data transfer (strides/padding) in `cu_me_sad16`;
