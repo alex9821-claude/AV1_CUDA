@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""make_clip.py W H FRAMES OUT.y4m [smooth|edges|noise]
+"""make_clip.py W H FRAMES OUT.y4m [smooth|edges|noise|static]
 Synthetic 4:2:0 clip with textured chroma and global motion of (3,2) luma px per frame, i.e. (1.5,1) chroma px
 per frame, so chroma motion compensation uses fractional (half-pel) positions."""
 import sys, numpy as np
@@ -14,6 +14,8 @@ def _base(w, h, kind, rng):
         blk = ((x // 13 + y // 9) % 2)
         return (blk * 200 + 20 + rng.integers(0, 6, x.shape), ((x // 11 + y // 17) % 2) * 120 + 70 + rng.integers(0, 4, x.shape),
                 ((x // 7 + y // 5) % 2) * 100 + 80 + rng.integers(0, 4, x.shape))
+    if kind == 'static':      # clean smooth background; a moving object is added per frame in make()
+        return (110 + 60 * np.sin(x * 0.02) * np.cos(y * 0.015), 128 + 30 * np.sin(x * 0.01), 128 + 30 * np.cos(y * 0.012))
     return tuple(rng.integers(0, 256, x.shape) for _ in range(3))
 
 def make(w, h, n, out, kind='smooth', seed=1):
@@ -22,14 +24,19 @@ def make(w, h, n, out, kind='smooth', seed=1):
     with open(out, 'wb') as f:
         f.write(f"YUV4MPEG2 W{w} H{h} F30:1 Ip A1:1 C420jpeg\n".encode())
         for k in range(n):
-            sh = (-2 * k, -3 * k)
+            sh = (0, 0) if kind == 'static' else (-2 * k, -3 * k)
             Y = np.roll(by, sh, (0, 1))[:h, :w]
             if kind == 'noise' and k % 2: Y = rng.integers(0, 256, (h, w))          # uncorrelated frames too
             def sub(b):
                 a = np.roll(b, sh, (0, 1))[:2 * ch, :2 * cw]
                 return a.reshape(ch, 2, cw, 2).mean((1, 3))
+            U, V = sub(bu), sub(bv)
+            if kind == 'static':                      # 24x24 object moving (3,2) px/frame, own colour
+                ox, oy = (8 + 3 * k) % max(1, w - 24), (8 + 2 * k) % max(1, h - 24)
+                Y = Y.copy(); Y[oy:oy + 24, ox:ox + 24] = 235
+                U = U.copy(); V = V.copy(); U[oy // 2:oy // 2 + 12, ox // 2:ox // 2 + 12] = 90; V[oy // 2:oy // 2 + 12, ox // 2:ox // 2 + 12] = 200
             f.write(b"FRAME\n")
-            for pl in (Y, sub(bu), sub(bv)):
+            for pl in (Y, U, V):
                 f.write(np.clip(np.rint(pl), 0, 255).astype(np.uint8).tobytes())
 
 if __name__ == '__main__':
