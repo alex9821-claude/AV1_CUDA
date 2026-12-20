@@ -10,7 +10,7 @@ class _Cfg(C.Structure):
 class _Frame(C.Structure):
     _fields_ = [("plane", C.c_void_p * 3), ("stride", C.c_int * 3)]
 class _Stats(C.Structure):          # must mirror av1c_stats in include/av1cuda.h field for field
-    _fields_ = [("psnr_y", C.c_double), ("nonzero_coeffs", C.c_uint64),
+    _fields_ = [("psnr_y", C.c_double), ("psnr_u", C.c_double), ("psnr_v", C.c_double), ("nonzero_coeffs", C.c_uint64),
                 ("bytes", C.c_size_t), ("is_key", C.c_int),
                 ("inter_blocks", C.c_uint64), ("skip_blocks", C.c_uint64), ("newmv_blocks", C.c_uint64),
                 ("nearest_blocks", C.c_uint64), ("zero_blocks", C.c_uint64),
@@ -45,7 +45,7 @@ class Encoder:
         d, n = C.c_void_p(), C.c_size_t()
         if _lib.av1c_receive_packet(self._h, C.byref(d), C.byref(n)): raise RuntimeError("no packet")
         data = C.string_at(d.value, n.value); _lib.av1c_free(d)
-        return {"psnr_y": s.psnr_y, "nonzero": s.nonzero_coeffs, "backend": s.backend.decode(),
+        return {"psnr_y": s.psnr_y, "psnr_u": s.psnr_u, "psnr_v": s.psnr_v, "nonzero": s.nonzero_coeffs, "backend": s.backend.decode(),
                 "key": bool(s.is_key), "inter_blocks": s.inter_blocks, "me_ms": s.me_ms, "enc_ms": s.enc_ms, "packet": data}
 
     def close(self):

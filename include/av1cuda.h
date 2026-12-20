@@ -31,6 +31,7 @@ typedef struct av1c_frame {     /* 8-bit 4:2:0 planar */
 
 typedef struct av1c_stats {
     double psnr_y;              /* recon vs source, after transform+quant */
+    double psnr_u, psnr_v;      /* chroma PSNR (dB) */
     uint64_t nonzero_coeffs;
     size_t bytes;               /* size of the packet produced for this frame */
     int is_key;

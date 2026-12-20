@@ -95,10 +95,15 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
         memcpy(e->ref[p], e->recon[p], (size_t)e->recon_stride[p] * ((e->mi_rows * 4) >> (p > 0)));
     e->have_ref = 1;
     if (out) {
-        double se = 0; int w = e->cfg.width, h = e->cfg.height;
-        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-            double d = (double)f->plane[0][y * f->stride[0] + x] - e->recon[0][y * e->recon_stride[0] + x]; se += d * d; }
-        out->psnr_y = se == 0 ? 99.0 : 10.0 * log10(255.0 * 255.0 * w * h / se);
+        double ps[3];
+        for (int p = 0; p < 3; p++) {
+            int pw = p ? (e->cfg.width + 1) >> 1 : e->cfg.width, ph = p ? (e->cfg.height + 1) >> 1 : e->cfg.height;
+            double se = 0;
+            for (int y = 0; y < ph; y++) for (int x = 0; x < pw; x++) {
+                double d = (double)f->plane[p][y * f->stride[p] + x] - e->recon[p][y * e->recon_stride[p] + x]; se += d * d; }
+            ps[p] = se == 0 ? 99.0 : 10.0 * log10(255.0 * 255.0 * pw * ph / se);
+        }
+        out->psnr_y = ps[0]; out->psnr_u = ps[1]; out->psnr_v = ps[2];
         out->nonzero_coeffs = j.nonzero; out->backend = e->be->name; out->bytes = n; out->is_key = is_key; out->me_ms = me_ms; out->enc_ms = now_ms() - t0;
         out->inter_blocks = j.inter_blocks; out->skip_blocks = j.skip_blocks; out->newmv_blocks = j.newmv_blocks;
         out->nearest_blocks = j.nearest_blocks; out->zero_blocks = j.zero_blocks;

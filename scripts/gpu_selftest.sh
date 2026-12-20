@@ -43,7 +43,7 @@ else echo "skipped (pip install av numpy)"; fi
 echo; echo "== 4. timing, 1280x720, 4 frames, motion range 32 =="
 if python3 tests/make_clip.py 1280 720 4 "$tmp/hd.y4m" smooth 2>/dev/null; then
   for mode in "" "--cuda"; do
-    echo "-- ${mode:-cpu}"; ./build-cuda/av1cuda "$tmp/hd.y4m" -q 80 --range 32 $mode | grep INTER | sed 's/, recon.*, \([0-9.]* ms (motion search [0-9.]* ms)\)/ \1/'
+    echo "-- ${mode:-cpu}"; ./build-cuda/av1cuda "$tmp/hd.y4m" -q 80 --range 32 $mode | grep INTER | sed 's/, PSNR.*dB, \([0-9.]* ms (motion search [0-9.]* ms)\)/ \1/'
   done
 fi
 echo; [ $fail = 0 ] && echo "RESULT: ALL GPU CHECKS PASSED" || echo "RESULT: FAILURES (see above)"
