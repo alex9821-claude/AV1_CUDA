@@ -1,15 +1,36 @@
 #!/usr/bin/env python3
-"""make_clip.py W H FRAMES OUT.y4m [smooth|edges|noise]: synthetic 4:2:0 clip with global motion (3,2 px/frame)."""
+"""make_clip.py W H FRAMES OUT.y4m [smooth|edges|noise]
+Synthetic 4:2:0 clip with textured chroma and global motion of (3,2) luma px per frame, i.e. (1.5,1) chroma px
+per frame, so chroma motion compensation uses fractional (half-pel) positions."""
 import sys, numpy as np
-w, h, n, out = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
-kind = sys.argv[5] if len(sys.argv) > 5 else 'smooth'
-rng = np.random.default_rng(1); cw, ch = (w + 1) // 2, (h + 1) // 2
-x, y = np.meshgrid(np.arange(w + 64), np.arange(h + 64))
-base = {'smooth': 128 + 90 * np.sin(x * 0.07) * np.cos(y * 0.05) + rng.normal(0, 3, x.shape),
-        'edges': ((x // 13 + y // 9) % 2) * 200 + 20 + rng.integers(0, 6, x.shape),
-        'noise': rng.integers(0, 256, x.shape)}[kind]
-with open(out, 'wb') as f:
-    f.write(f"YUV4MPEG2 W{w} H{h} F30:1 Ip A1:1 C420jpeg\n".encode())
-    for k in range(n):
-        Y = np.clip(np.roll(base, (-2 * k, -3 * k), (0, 1))[:h, :w], 0, 255).astype(np.uint8)
-        f.write(b"FRAME\n" + Y.tobytes() + bytes([128]) * (2 * cw * ch))
+
+def _base(w, h, kind, rng):
+    x, y = np.meshgrid(np.arange(w + 64), np.arange(h + 64))
+    if kind == 'smooth':
+        return (128 + 90 * np.sin(x * 0.07) * np.cos(y * 0.05) + rng.normal(0, 3, x.shape),
+                128 + 70 * np.sin(x * 0.04 + 0.5) * np.sin(y * 0.06) + rng.normal(0, 2, x.shape),
+                128 + 70 * np.cos(x * 0.05) * np.sin(y * 0.03 + 1) + rng.normal(0, 2, x.shape))
+    if kind == 'edges':
+        blk = ((x // 13 + y // 9) % 2)
+        return (blk * 200 + 20 + rng.integers(0, 6, x.shape), ((x // 11 + y // 17) % 2) * 120 + 70 + rng.integers(0, 4, x.shape),
+                ((x // 7 + y // 5) % 2) * 100 + 80 + rng.integers(0, 4, x.shape))
+    return tuple(rng.integers(0, 256, x.shape) for _ in range(3))
+
+def make(w, h, n, out, kind='smooth', seed=1):
+    rng = np.random.default_rng(seed); cw, ch = (w + 1) // 2, (h + 1) // 2
+    by, bu, bv = _base(w, h, kind, rng)
+    with open(out, 'wb') as f:
+        f.write(f"YUV4MPEG2 W{w} H{h} F30:1 Ip A1:1 C420jpeg\n".encode())
+        for k in range(n):
+            sh = (-2 * k, -3 * k)
+            Y = np.roll(by, sh, (0, 1))[:h, :w]
+            if kind == 'noise' and k % 2: Y = rng.integers(0, 256, (h, w))          # uncorrelated frames too
+            def sub(b):
+                a = np.roll(b, sh, (0, 1))[:2 * ch, :2 * cw]
+                return a.reshape(ch, 2, cw, 2).mean((1, 3))
+            f.write(b"FRAME\n")
+            for pl in (Y, sub(bu), sub(bv)):
+                f.write(np.clip(np.rint(pl), 0, 255).astype(np.uint8).tobytes())
+
+if __name__ == '__main__':
+    make(int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5] if len(sys.argv) > 5 else 'smooth')
