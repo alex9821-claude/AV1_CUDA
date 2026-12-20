@@ -41,6 +41,7 @@ typedef struct {
     ec_enc ec;
     uint8_t scan8[64], scan4[16];
     AomCdfProb eob16[PLANE_TYPES][2][CDF_SIZE(5)];
+    AomCdfProb angle_delta[DIRECTIONAL_MODES][CDF_SIZE(2 * MAX_ANGLE_DELTA + 1)];
     AomCdfProb partition[PARTITION_CONTEXTS][CDF_SIZE(EXT_PARTITION_TYPES)];
     AomCdfProb kf_y[KF_MODE_CONTEXTS][KF_MODE_CONTEXTS][CDF_SIZE(INTRA_MODES)];
     AomCdfProb uv[CFL_ALLOWED_TYPES][INTRA_MODES][CDF_SIZE(UV_INTRA_MODES)];
@@ -135,7 +136,7 @@ static void write_golomb(ec_enc *e, int level) {
 
 /* Writes one transform block. plane 0 = luma 8x8, plane 1/2 = chroma 4x4. az_ctx is the all_zero context
  * (0 for a luma block the size of its transform, 7 + neighbours for chroma). */
-static void write_txb(T *t, int plane, const Q *q, int dc_ctx, int az_ctx, int is_inter, int *cul_out, int *dccat_out) {
+static void write_txb(T *t, int plane, const Q *q, int dc_ctx, int az_ctx, int is_inter, int ymode, int *cul_out, int *dccat_out) {
     const int n = plane ? 4 : 8, tx = plane ? 0 : 1, pt = plane > 0, bwl = plane ? 2 : 3, npos = n * n, eob = q->eob;
     const uint8_t *scan = plane ? t->scan4 : t->scan8;
     const int8_t *nzo = plane ? nz_off4 : nz_off8;
@@ -146,7 +147,7 @@ static void write_txb(T *t, int plane, const Q *q, int dc_ctx, int az_ctx, int i
     ec_symbol(&t->ec, 0, t->txb_skip[tx][az_ctx], 2);                      /* all_zero = 0 */
     if (plane == 0) {                                                      /* chroma tx type is implied (DCT_DCT) */
         if (is_inter) ec_symbol(&t->ec, 7, t->inter_ext_tx[1][1], 16);     /* DCT_DCT = symbol 7 of set ALL16 */
-        else          ec_symbol(&t->ec, 1, t->ext_tx[1][1][0], 7);         /* DCT_DCT = symbol 1 of set DTT4_IDTX_1DDCT */
+        else          ec_symbol(&t->ec, 1, t->ext_tx[1][1][ymode], 7);     /* DCT_DCT = symbol 1 of set DTT4_IDTX_1DDCT, cdf by intra mode */
     }
     int g = 1; while (g < 11 && eob >= eob_group_start[g + 1]) g++;        /* eobPt */
     int extra = eob - eob_group_start[g];
@@ -245,18 +246,18 @@ static int do_residual(T *t, int r, int c, Q q[3]) {
 }
 
 /* residual() syntax for one 8x8 block (luma 8x8 tx, chroma 4x4 tx) and above/left context update */
-static void write_residual(T *t, int r, int c, const Q q[3], int skip, int is_inter) {
+static void write_residual(T *t, int r, int c, const Q q[3], int skip, int is_inter, int ymode) {
     int cul[3] = { 0, 0, 0 }, dcc[3] = { 0, 0, 0 };
     static const int sg[3] = { 0, -1, 1 };
     if (!skip) {
         int dsum = 0;
         for (int i = 0; i < 2; i++) dsum += sg[t->above_dc[0][c + i]] + sg[t->left_dc[0][r + i]];
-        write_txb(t, 0, &q[0], dsum > 0 ? 2 : dsum < 0 ? 1 : 0, 0, is_inter, &cul[0], &dcc[0]);
+        write_txb(t, 0, &q[0], dsum > 0 ? 2 : dsum < 0 ? 1 : 0, 0, is_inter, ymode, &cul[0], &dcc[0]);
         for (int p = 1; p < 3; p++) {
             int cx = c >> 1, cy = r >> 1;
             int ab = t->above_lvl[p][cx] | t->above_dc[p][cx], lf = t->left_lvl[p][cy] | t->left_dc[p][cy];
             int ds = sg[t->above_dc[p][cx]] + sg[t->left_dc[p][cy]];
-            write_txb(t, p, &q[p], ds > 0 ? 2 : ds < 0 ? 1 : 0, 7 + (ab != 0) + (lf != 0), is_inter, &cul[p], &dcc[p]);
+            write_txb(t, p, &q[p], ds > 0 ? 2 : ds < 0 ? 1 : 0, 7 + (ab != 0) + (lf != 0), is_inter, 0, &cul[p], &dcc[p]);
         }
     }
     for (int i = 0; i < 2; i++) {
@@ -269,26 +270,103 @@ static void write_residual(T *t, int r, int c, const Q q[3], int skip, int is_in
     }
 }
 
+/* ---- intra luma modes: DC, V, H, SMOOTH, SMOOTH_V, SMOOTH_H, PAETH (all at 8x8; V/H with angle delta 0) ---- */
+enum { P_DC = 0, P_V = 1, P_H = 2, P_SMOOTH = 9, P_SMOOTH_V = 10, P_SMOOTH_H = 11, P_PAETH = 12 };
+static const uint8_t sm_w8[8] = { 255, 197, 146, 105, 73, 50, 37, 32 };
+static int sad8(T *t, int x, int y, const uint8_t *pred);
+
+/* 8x8 Hadamard sum of absolute transformed differences between the source block and a prediction. */
+static int satd8(T *t, int x, int y, const uint8_t *pred) {
+    tile_job *j = t->job; int m[64];
+    for (int yy = 0; yy < 8; yy++) for (int xx = 0; xx < 8; xx++) {
+        int sx = x + xx < j->width ? x + xx : j->width - 1, sy = y + yy < j->height ? y + yy : j->height - 1;
+        m[yy * 8 + xx] = (int)j->src[0][sy * j->src_stride[0] + sx] - pred[yy * 8 + xx];
+    }
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < 8; i++) {
+            int *v[8]; for (int k = 0; k < 8; k++) v[k] = pass ? &m[k * 8 + i] : &m[i * 8 + k];
+            for (int len = 1; len < 8; len <<= 1)
+                for (int k = 0; k < 8; k += 2 * len) for (int u = k; u < k + len; u++) {
+                    int a = *v[u], b = *v[u + len]; *v[u] = a + b; *v[u + len] = a - b; }
+        }
+    int s = 0; for (int k = 0; k < 64; k++) s += abs(m[k]);
+    return s;
+}
+/* cost in bits of coding `sym` with an inverse-CDF (current adaptive state) */
+static float sym_bits(const AomCdfProb *icdf, int sym) {
+    int p = (sym ? icdf[sym - 1] : CDF_PROB_TOP) - icdf[sym]; if (p < 1) p = 1;
+    return -log2f((float)p / CDF_PROB_TOP);
+}
+
+/* Edge arrays per spec 7.11.2: ab[0] = AboveRow[-1], ab[1+i] = AboveRow[i]; left[i] = LeftCol[i] (8 samples). */
+static void intra_edges(const uint8_t *rec, int rs, int have_a, int have_l, int *ab, int *left) {
+    for (int i = 0; i < 8; i++) {
+        ab[1 + i] = have_a ? rec[-rs + i] : have_l ? rec[-1] : 127;
+        left[i] = have_l ? rec[i * rs - 1] : have_a ? rec[-rs] : 129;
+    }
+    ab[0] = (have_a && have_l) ? rec[-rs - 1] : have_a ? rec[-rs] : have_l ? rec[-1] : 128;
+}
+
+static void intra_pred8(int mode, const int *ab, const int *left, uint8_t *dst, int ds) {
+    for (int i = 0; i < 8; i++) for (int j = 0; j < 8; j++) {
+        int v;
+        switch (mode) {
+        case P_V: v = ab[1 + j]; break;
+        case P_H: v = left[i]; break;
+        case P_SMOOTH: v = (sm_w8[i] * ab[1 + j] + (256 - sm_w8[i]) * left[7] + sm_w8[j] * left[i] + (256 - sm_w8[j]) * ab[8] + 256) >> 9; break;
+        case P_SMOOTH_V: v = (sm_w8[i] * ab[1 + j] + (256 - sm_w8[i]) * left[7] + 128) >> 8; break;
+        case P_SMOOTH_H: v = (sm_w8[j] * left[i] + (256 - sm_w8[j]) * ab[8] + 128) >> 8; break;
+        default: {                                              /* PAETH */
+            int base = ab[1 + j] + left[i] - ab[0];
+            int pl = abs(base - left[i]), pt = abs(base - ab[1 + j]), ptl = abs(base - ab[0]);
+            v = (pl <= pt && pl <= ptl) ? left[i] : (pt <= ptl) ? ab[1 + j] : ab[0];
+        }
+        }
+        dst[i * ds + j] = (uint8_t)v;
+    }
+}
+
 static void code_block(T *t, int r, int c) {
     tile_job *j = t->job;
     int have_a = r > 0, have_l = c > 0;
-    for (int p = 0; p < 3; p++) {                               /* DC prediction, luma 8x8 and chroma 4x4 */
-        int n = p ? 4 : 8, rs = j->recon_stride[p];
-        uint8_t *rec = j->recon[p] + (size_t)((r * 4) >> (p > 0)) * rs + ((c * 4) >> (p > 0));
-        int pv = dc_pred(rec, rs, n, have_a, have_l);
-        for (int yy = 0; yy < n; yy++) memset(rec + (size_t)yy * rs, pv, (size_t)n);
+    for (int p = 1; p < 3; p++) {                               /* chroma: DC prediction, 4x4 */
+        int rs = j->recon_stride[p];
+        uint8_t *rec = j->recon[p] + (size_t)(r * 2) * rs + (c * 2);
+        int pv = dc_pred(rec, rs, 4, have_a, have_l);
+        for (int yy = 0; yy < 4; yy++) memset(rec + (size_t)yy * rs, pv, 4);
     }
+    /* luma: pick the mode with the lowest SAD + rate estimate */
+    const int rs0 = j->recon_stride[0], x = c * 4, y = r * 4;
+    uint8_t *rec0 = j->recon[0] + (size_t)y * rs0 + x;
+    int ab[9], left[8]; intra_edges(rec0, rs0, have_a, have_l, ab, left);
+    static const int cand[7] = { P_DC, P_V, P_H, P_SMOOTH, P_SMOOTH_V, P_SMOOTH_H, P_PAETH };
+    /* Mode decision: Hadamard SATD of the residual + lambda * actual signalling cost. lambda = 1.0 * ac_q was tuned
+     * with scripts/bdrate.py on edge/smooth/static/sub-pel clips (lower values gained more on edges but regressed smooth content). */
+    const float lam = 1.0f * t->acq + 1.f;
+    int ctx_a = intra_mode_context[r > 0 ? MI(t->ymode, r - 1, c) : 0], ctx_l = intra_mode_context[c > 0 ? MI(t->ymode, r, c - 1) : 0];
+    int ymode = P_DC; float best = 1e30f; uint8_t tmp[64];
+    for (int k = 0; k < 7; k++) {
+        if (cand[k] == P_DC) { int pv = dc_pred(rec0, rs0, 8, have_a, have_l); memset(tmp, pv, 64); }
+        else intra_pred8(cand[k], ab, left, tmp, 8);
+        float bits = sym_bits(t->kf_y[ctx_a][ctx_l], cand[k]) + ((cand[k] == P_V || cand[k] == P_H) ? sym_bits(t->angle_delta[cand[k] - 1], 3) : 0.f);
+        float dist = satd8(t, x, y, tmp) / 8.f;
+        float cost = dist + lam * bits;
+        if (cost < best) { best = cost; ymode = cand[k]; }
+    }
+    if (ymode == P_DC) { int pv = dc_pred(rec0, rs0, 8, have_a, have_l); for (int yy = 0; yy < 8; yy++) memset(rec0 + (size_t)yy * rs0, pv, 8); }
+    else intra_pred8(ymode, ab, left, rec0, rs0);
     Q q[3]; int skip = do_residual(t, r, c, q);
 
     int sctx = (r > 0 ? MI(t->skip, r - 1, c) : 0) + (c > 0 ? MI(t->skip, r, c - 1) : 0);
     ec_symbol(&t->ec, skip, t->skipc[sctx], 2);
     int a = intra_mode_context[r > 0 ? MI(t->ymode, r - 1, c) : 0];
     int l = intra_mode_context[c > 0 ? MI(t->ymode, r, c - 1) : 0];
-    ec_symbol(&t->ec, 0 /* DC_PRED */, t->kf_y[a][l], INTRA_MODES);
-    ec_symbol(&t->ec, 0 /* UV_DC_PRED */, t->uv[1][0], UV_INTRA_MODES);   /* CfL allowed for 8x8 */
-    write_residual(t, r, c, q, skip, 0);
+    ec_symbol(&t->ec, ymode, t->kf_y[a][l], INTRA_MODES);
+    if (ymode == P_V || ymode == P_H) ec_symbol(&t->ec, 3, t->angle_delta[ymode - 1], 7);   /* angle_delta_y = 0 */
+    ec_symbol(&t->ec, 0 /* UV_DC_PRED */, t->uv[1][ymode], UV_INTRA_MODES);               /* CfL allowed for 8x8 */
+    write_residual(t, r, c, q, skip, 0, ymode);
     for (int dr = 0; dr < 2; dr++) for (int dc = 0; dc < 2; dc++) {
-        MI(t->skip, r + dr, c + dc) = (uint8_t)skip; MI(t->ymode, r + dr, c + dc) = 0;
+        MI(t->skip, r + dr, c + dc) = (uint8_t)skip; MI(t->ymode, r + dr, c + dc) = (uint8_t)ymode;
         MI(t->wlog2, r + dr, c + dc) = 1; MI(t->hlog2, r + dr, c + dc) = 1;
     }
 }
@@ -548,7 +626,7 @@ static void code_block_inter(T *t, int r, int c) {
     Q q[3]; int skip = do_residual(t, r, c, q);
 
     write_inter_mode_info(t, r, c, skip, &st, mode, ref_idx, mvr, mvc);
-    write_residual(t, r, c, q, skip, 1);
+    write_residual(t, r, c, q, skip, 1, 0);
     for (int dr = 0; dr < 2; dr++) for (int dc = 0; dc < 2; dc++) {
         MI(t->skip, r + dr, c + dc) = (uint8_t)skip; MI(t->ymode, r + dr, c + dc) = 0;
         MI(t->wlog2, r + dr, c + dc) = 1; MI(t->hlog2, r + dr, c + dc) = 1;
@@ -656,6 +734,7 @@ int tile_encode(tile_job *j, uint8_t **out, size_t *size) {
     memcpy(t->kf_y, default_kf_y_mode_cdf, sizeof t->kf_y);
     memcpy(t->uv, default_uv_mode_cdf, sizeof t->uv);
     memcpy(t->skipc, default_skip_cdfs, sizeof t->skipc);
+    memcpy(t->angle_delta, default_angle_delta_cdf, sizeof t->angle_delta);
     memcpy(t->ext_tx, default_intra_ext_tx_cdf, sizeof t->ext_tx);
     memcpy(t->intra_inter, default_intra_inter_cdf, sizeof t->intra_inter);
     memcpy(t->single_ref, default_single_ref_cdf, sizeof t->single_ref);
