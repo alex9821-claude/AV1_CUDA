@@ -10,7 +10,7 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 
 > **Status: early but verified.** The bitstreams are real AV1: every stream this encoder produces is
 > checked to decode in [dav1d](https://code.videolan.org/videolan/dav1d) to *exactly* the picture the encoder
-> reconstructed, across a 360-configuration stress matrix. Coverage of AV1's toolset is still narrow, so
+> reconstructed, across a 480-configuration stress matrix. Coverage of AV1's toolset is still narrow, so
 > compression efficiency is far from production encoders. See [`docs/STATUS.md`](docs/STATUS.md).
 
 ## What works today
@@ -18,7 +18,7 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 | Area | State |
 |---|---|
 | Bitstream (sequence/frame headers, OBUs, range coder, CDF adaptation, IVF output) | verified vs dav1d |
-| Intra frames: 8x8 DC prediction (luma 8x8 + chroma 4x4 transforms), coefficient coding | verified |
+| Intra frames: luma DC/V/H/Paeth/Smooth(3) prediction chosen by SATD + true signalling cost, chroma DC, 8x8/4x4 transforms | verified |
 | Inter frames: single reference, 8x8 coded blocks plus 16/32/64 skip blocks, NEWMV/NEARESTMV/NEARMV/GLOBALMV, quarter-pel luma and 1/8-pel chroma MC, full-pel GPU/CPU search + CPU quarter-pel refinement, NEARMV/DRL | verified |
 | Motion search on the GPU (CUDA) | written, **not yet run on a GPU** (see [`docs/GPU_TESTING.md`](docs/GPU_TESTING.md)) |
 | Larger blocks, other intra modes, loop filters, rate control, FFmpeg | not implemented |
@@ -111,12 +111,25 @@ ctest --test-dir build --output-on-failure
 ```
 
 * `kernels`: unit tests for the CPU reference kernels; with CUDA built, also compares the CUDA motion search with the CPU one (must be identical).
-* `dav1d_bitexact`: encodes a matrix of sizes, contents, quantizers and modes (motion search, random MVs, periodic key frames),
+* `dav1d_bitexact`: encodes a matrix of sizes, contents, quantizers and modes (motion search, random MVs, periodic key frames, all-intra),
   decodes each with dav1d (via PyAV) and requires all three decoded planes to equal the encoder's reconstruction exactly, frame by frame.
   This is the real correctness gate: any mistake in a syntax element, context or prediction desynchronises the decoder and fails it.
 * `scripts/gpu_selftest.sh`: the GPU validation procedure, see [`docs/GPU_TESTING.md`](docs/GPU_TESTING.md).
 
 CI (`.github/workflows/ci.yml`) runs the CPU build with and without sanitizers, and a compile-only CUDA build for sm_61/75/86/89.
+
+## Measuring compression changes
+
+Bit-exactness says the encoder and decoder agree; it says nothing about whether a change *helps*. `scripts/bdrate.py`
+encodes a clip at several quantizers with two builds and prints the BD-rate (negative = new build needs fewer bits at equal quality):
+
+```sh
+git worktree add /tmp/base HEAD~1 && cmake -S /tmp/base -B /tmp/base/build && cmake --build /tmp/base/build
+python3 tests/make_clip.py 320 192 1 clip.y4m edges
+python3 scripts/bdrate.py /tmp/base/build/av1cuda build/av1cuda clip.y4m
+```
+
+Use several content kinds (`smooth`, `edges`, `noise`, `static`, `subpel`): a tweak that wins on one and loses on another is common.
 
 ## How it is organised
 

@@ -6,14 +6,16 @@
 - README, `docs/ARCHITECTURE.md`, `docs/GPU_TESTING.md`, `NOTICE`/`LICENSE`/`PATENTS.md`.
 - Test gates: unit tests, dav1d bit-exact matrix (also run under ASan+UBSan), compile-only CUDA CI job, `scripts/gpu_selftest.sh`.
 
-Gate for everything marked VERIFIED: `python3 tests/stress_dav1d.py` (360 configs: 6 sizes x 5 contents x 4 q
+Gate for everything marked VERIFIED: `python3 tests/stress_dav1d.py` (480 configs: 6 sizes x 5 contents x 4 q
 x {motion search, random MVs, periodic keyframes}, 5 frames each) must report all configs bit-exact against
 dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after every change.
 
 ## VERIFIED (bit-exact vs dav1d)
 - Headers (sequence, key and inter frame), OBU framing, IVF output.
 - Range coder + CDF adaptation, default CDFs (generated from SVT-AV1), partition tree incl. frame-edge cases.
-- Luma 8x8 and chroma 4x4: DC_PRED intra, DCT_DCT, coefficient coding up to the Golomb escape, integer inverse transform (idct4/idct8).
+- Intra luma modes DC, V, H, SMOOTH, SMOOTH_V, SMOOTH_H, PAETH (V/H at angle delta 0, so no edge filtering), chosen by Hadamard SATD +
+  actual adaptive-CDF signalling cost (lambda = 1.0*ac_q, tuned with scripts/bdrate.py: -11% on edge content, -3% on sub-pel, ~0% on smooth/static).
+- Luma 8x8 and chroma 4x4: DC_PRED chroma, DCT_DCT, DCT_DCT, coefficient coding up to the Golomb escape, integer inverse transform (idct4/idct8).
 - Inter (single reference LAST, error-resilient frames): MV candidate stack + mode contexts, NEWMV/NEARESTMV/GLOBALMV,
   MV coding, sub-pel MC (luma 8-tap quarter-pel; chroma 4-tap at 1/8-pel positions, forced by the half-pel chroma motion in the test clips), off-frame references, inter tx type, skip.
 - Large inter blocks (16x16, 32x32, 64x64, no residual): chosen only when one MV predicts the block so well that all its 8x8/4x4
@@ -32,7 +34,7 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 
 ## NOT IMPLEMENTED YET (rough priority)
 1. Coded (non-skip) blocks above 8x8 and transform sizes/types above 8x8 (16/32/64-point DCT, rectangular, ADST, identity).
-2. Intra modes beyond DC (directional, smooth, Paeth, CfL, palette) and intra blocks inside inter frames
+2. Directional intra modes (with edge filter/upsampling, angle deltas), chroma modes beyond DC, CfL, palette, and intra blocks inside inter frames
    (then re-check the MV-stack "extra search", which is skipped today because every candidate is LAST).
 3. Inter tools: multiple references, bidirectional/compound, order hints,
    temporal MVs, OBMC/warped motion, switchable interp filters.
