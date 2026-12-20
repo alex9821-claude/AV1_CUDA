@@ -106,7 +106,7 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
         out->psnr_y = ps[0]; out->psnr_u = ps[1]; out->psnr_v = ps[2];
         out->nonzero_coeffs = j.nonzero; out->backend = e->be->name; out->bytes = n; out->is_key = is_key; out->me_ms = me_ms; out->enc_ms = now_ms() - t0;
         out->inter_blocks = j.inter_blocks; out->skip_blocks = j.skip_blocks; out->newmv_blocks = j.newmv_blocks;
-        out->nearest_blocks = j.nearest_blocks; out->zero_blocks = j.zero_blocks;
+        out->nearest_blocks = j.nearest_blocks; out->zero_blocks = j.zero_blocks; out->large_blocks = j.large_blocks;
     }
     return AV1C_OK;
 }

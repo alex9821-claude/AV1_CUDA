@@ -51,8 +51,8 @@ int main(int argc, char **argv) {
         av1c_stats st; int r = av1c_encode_frame(e, &fr, &st);
         if (r) { fprintf(stderr, "frame %d failed: %d\n", n, r); return 1; }
         printf("frame %d %s: %s backend, %zu bytes, PSNR Y/U/V %.2f/%.2f/%.2f dB, %.1f ms (motion search %.1f ms)", n, st.is_key ? "KEY  " : "INTER", st.backend, st.bytes, st.psnr_y, st.psnr_u, st.psnr_v, st.enc_ms, st.me_ms);
-        if (!st.is_key) printf("  [%llu blocks: %llu zero, %llu nearest, %llu newmv, %llu skip]", (unsigned long long)st.inter_blocks,
-                               (unsigned long long)st.zero_blocks, (unsigned long long)st.nearest_blocks, (unsigned long long)st.newmv_blocks, (unsigned long long)st.skip_blocks);
+        if (!st.is_key) printf("  [%llu blocks: %llu zero, %llu nearest, %llu newmv, %llu skip, %llu large]", (unsigned long long)st.inter_blocks,
+                               (unsigned long long)st.zero_blocks, (unsigned long long)st.nearest_blocks, (unsigned long long)st.newmv_blocks, (unsigned long long)st.skip_blocks, (unsigned long long)st.large_blocks);
         printf("\n");
         if (fo) {
             uint8_t *pk; size_t pn;

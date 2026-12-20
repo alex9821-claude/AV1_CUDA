@@ -13,7 +13,7 @@ class _Stats(C.Structure):          # must mirror av1c_stats in include/av1cuda.
     _fields_ = [("psnr_y", C.c_double), ("psnr_u", C.c_double), ("psnr_v", C.c_double), ("nonzero_coeffs", C.c_uint64),
                 ("bytes", C.c_size_t), ("is_key", C.c_int),
                 ("inter_blocks", C.c_uint64), ("skip_blocks", C.c_uint64), ("newmv_blocks", C.c_uint64),
-                ("nearest_blocks", C.c_uint64), ("zero_blocks", C.c_uint64),
+                ("nearest_blocks", C.c_uint64), ("zero_blocks", C.c_uint64), ("large_blocks", C.c_uint64),
                 ("me_ms", C.c_double), ("enc_ms", C.c_double),
                 ("backend", C.c_char_p)]
 

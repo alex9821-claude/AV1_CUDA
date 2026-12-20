@@ -14,7 +14,7 @@ typedef struct {
     const uint8_t *ref[3]; int ref_stride[3];       /* previous reconstruction, padded planes */
     const int16_t *me_mvx, *me_mvy; int me_bw;      /* per-16x16 integer-pel motion from the backend (px) */
     int debug_random_mv; uint32_t seed;             /* test mode: pick MVs at random to exercise all syntax paths */
-    uint64_t inter_blocks, skip_blocks, newmv_blocks, nearest_blocks, zero_blocks;   /* out: stats */
+    uint64_t inter_blocks, skip_blocks, newmv_blocks, nearest_blocks, zero_blocks, large_blocks;   /* out: stats */
 } tile_job;
 /* Encodes the single tile of an intra frame. Writes recon[]. Returns 0 or negative AV1C_ERR. */
 int tile_encode(tile_job *j, uint8_t **out, size_t *size);

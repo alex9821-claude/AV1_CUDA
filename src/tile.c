@@ -61,7 +61,7 @@ typedef struct {
 
 static AomCdfProb elem_prob(const AomCdfProb *icdf, int i) { return (i > 0 ? icdf[i - 1] : CDF_PROB_TOP) - icdf[i]; }
 
-static void write_partition(T *t, int r, int c, int n4) {
+static void write_partition(T *t, int r, int c, int n4, int part) {
     int bsl = 0; while ((1 << bsl) < n4) bsl++;                 /* 8x8 -> 1 ... 64x64 -> 4 */
     int half = n4 >> 1;
     int has_rows = (r + half) < t->mi_rows, has_cols = (c + half) < t->mi_cols;
@@ -69,7 +69,7 @@ static void write_partition(T *t, int r, int c, int n4) {
     int left  = c > 0 && MI(t->hlog2, r, c - 1) < bsl;
     AomCdfProb *cdf = t->partition[(bsl - 1) * 4 + left * 2 + above];
     if (bsl == 1)               ec_symbol(&t->ec, PART_NONE, cdf, 4);
-    else if (has_rows && has_cols) ec_symbol(&t->ec, PART_SPLIT, cdf, 10);
+    else if (has_rows && has_cols) ec_symbol(&t->ec, part, cdf, 10);          /* NONE or SPLIT */
     else if (has_cols) {        /* split_or_horz: derived from "vert-alike" mass (matches SVT) */
         AomCdfProb p = elem_prob(cdf, PART_VERT) + elem_prob(cdf, PART_SPLIT) + elem_prob(cdf, PART_HORZ_A) +
                        elem_prob(cdf, PART_VERT_A) + elem_prob(cdf, PART_VERT_B) + elem_prob(cdf, PART_VERT_4);
@@ -212,26 +212,34 @@ static int dc_pred(const uint8_t *rec, int rs, int n, int have_a, int have_l) { 
     return 128;
 }
 
-/* quantize all three planes of the 8x8 block at mi (r,c); add the residual into recon; returns skip flag */
-static int do_residual(T *t, int r, int c, Q q[3]) {
+/* quantize all three planes of the 8x8 block at mi (r,c) against the prediction held in recon; no side effects.
+ * Returns 1 if every plane quantizes to zero (the block could be skipped). */
+static int residual_quant(T *t, int r, int c, Q q[3]) {
     tile_job *j = t->job;
-    uint8_t *rec[3]; int rs[3], n[3];
     for (int p = 0; p < 3; p++) {
-        n[p] = p ? 4 : 8; rs[p] = j->recon_stride[p];
+        int n = p ? 4 : 8, rs = j->recon_stride[p];
         int px = (c * 4) >> (p > 0), py = (r * 4) >> (p > 0);
         int pw = p ? (j->width + 1) >> 1 : j->width, ph = p ? (j->height + 1) >> 1 : j->height;
-        rec[p] = j->recon[p] + (size_t)py * rs[p] + px;
+        const uint8_t *rec = j->recon[p] + (size_t)py * rs + px;
         int16_t res[64];
-        for (int yy = 0; yy < n[p]; yy++) for (int xx = 0; xx < n[p]; xx++) {
+        for (int yy = 0; yy < n; yy++) for (int xx = 0; xx < n; xx++) {
             int sx = px + xx < pw ? px + xx : pw - 1, sy = py + yy < ph ? py + yy : ph - 1;
-            res[yy * n[p] + xx] = (int16_t)(j->src[p][sy * j->src_stride[p] + sx] - rec[p][yy * rs[p] + xx]);
+            res[yy * n + xx] = (int16_t)(j->src[p][sy * j->src_stride[p] + sx] - rec[yy * rs + xx]);
         }
-        quantize(t, res, n[p], &q[p]);
+        quantize(t, res, n, &q[p]);
     }
-    int skip = !(q[0].eob || q[1].eob || q[2].eob);
+    return !(q[0].eob || q[1].eob || q[2].eob);
+}
+
+/* quantize and, unless the block is skipped, add the residual into recon; returns the skip flag */
+static int do_residual(T *t, int r, int c, Q q[3]) {
+    tile_job *j = t->job;
+    int skip = residual_quant(t, r, c, q);
     if (!skip) for (int p = 0; p < 3; p++) if (q[p].eob) {
-        inv_dct_add(q[p].dq, n[p], rec[p], rs[p]);
-        for (int i = 0; i < n[p] * n[p]; i++) j->nonzero += q[p].lv[i] != 0;
+        int n = p ? 4 : 8, rs = j->recon_stride[p];
+        uint8_t *rec = j->recon[p] + (size_t)((r * 4) >> (p > 0)) * rs + ((c * 4) >> (p > 0));
+        inv_dct_add(q[p].dq, n, rec, rs);
+        for (int i = 0; i < n * n; i++) j->nonzero += q[p].lv[i] != 0;
     }
     return skip;
 }
@@ -443,6 +451,34 @@ static int mv_bits(int dr, int dc) {                            /* rough rate pr
     return b;
 }
 
+enum { M_NEW, M_GLOBAL, M_NEAREST };
+/* inter_frame_mode_info() for a single-reference inter block: skip, is_inter, reference, mode, MV. */
+static void write_inter_mode_info(T *t, int r, int c, int skip, const MvStack *st, int mode, int mvr, int mvc) {
+    int pr = st->n ? st->s[0].r : 0, pc = st->n ? st->s[0].c : 0;
+    /* ---- syntax: inter_frame_mode_info ---- */
+    int sctx = (r > 0 ? MI(t->skip, r - 1, c) : 0) + (c > 0 ? MI(t->skip, r, c - 1) : 0);
+    ec_symbol(&t->ec, skip, t->skipc[sctx], 2);
+    int au = r > 0, al = c > 0, ai = au && !MVAT(r - 1, c).inter, li = al && !MVAT(r, c - 1).inter;
+    int ictx = (au && al) ? ((li && ai) ? 3 : (li || ai)) : (au || al) ? 2 * (au ? ai : li) : 0;
+    ec_symbol(&t->ec, 1, t->intra_inter[ictx], 2);                                    /* is_inter */
+    int nlast = (au && !ai) + (al && !li), rctx = nlast > 0 ? 2 : 1;                  /* ref_count_ctx(n, 0) */
+    ec_symbol(&t->ec, 0, t->single_ref[rctx][0], 2);                                  /* single_ref_p1 = 0 (LAST..GOLDEN) */
+    ec_symbol(&t->ec, 0, t->single_ref[rctx][2], 2);                                  /* single_ref_p3 = 0 (LAST/LAST2) */
+    ec_symbol(&t->ec, 0, t->single_ref[rctx][3], 2);                                  /* single_ref_p4 = 0 (LAST) */
+    ec_symbol(&t->ec, mode == M_NEW ? 0 : 1, t->newmv[st->newmv_ctx], 2);
+    if (mode != M_NEW) {
+        ec_symbol(&t->ec, mode == M_GLOBAL ? 0 : 1, t->zeromv[st->zero_ctx], 2);
+        if (mode != M_GLOBAL) ec_symbol(&t->ec, 0, t->refmv[st->ref_ctx], 2);          /* NEARESTMV */
+    } else {
+        if (st->n > 1) {                                                               /* drl_mode = 0: RefMvIdx 0 */
+            int w0 = st->s[0].w, w1 = st->s[1].w;
+            int dctx = (w0 >= REF_CAT_LEVEL && w1 >= REF_CAT_LEVEL) ? 0 : (w0 >= REF_CAT_LEVEL) ? 1 : (w1 < REF_CAT_LEVEL) ? 2 : 0;
+            ec_symbol(&t->ec, 0, t->drl[dctx], 2);
+        }
+        write_mv_diff(t, mvr - pr, mvc - pc);
+    }
+}
+
 static void code_block_inter(T *t, int r, int c) {
     tile_job *j = t->job;
     const int x = c * 4, y = r * 4, rs = j->recon_stride[0];
@@ -469,7 +505,6 @@ static void code_block_inter(T *t, int r, int c) {
             if (cost < best) { best = cost; mvr = cr[k]; mvc = cc[k]; }
         }
     }
-    enum { M_NEW, M_GLOBAL, M_NEAREST };
     int mode = (mvr == 0 && mvc == 0) ? M_GLOBAL : (st.n && mvr == pr && mvc == pc) ? M_NEAREST : M_NEW;
     /* prediction: luma into recon, chroma into recon (chroma residual is not coded yet) */
     mc_block(j->ref[0], j->ref_stride[0], j->width, j->height, x, y, 8, 8, mvr, mvc, 0, 0, rec, rs);
@@ -478,28 +513,7 @@ static void code_block_inter(T *t, int r, int c) {
                  j->recon[p] + (size_t)(y >> 1) * j->recon_stride[p] + (x >> 1), j->recon_stride[p]);
     Q q[3]; int skip = do_residual(t, r, c, q);
 
-    /* ---- syntax: inter_frame_mode_info ---- */
-    int sctx = (r > 0 ? MI(t->skip, r - 1, c) : 0) + (c > 0 ? MI(t->skip, r, c - 1) : 0);
-    ec_symbol(&t->ec, skip, t->skipc[sctx], 2);
-    int au = r > 0, al = c > 0, ai = au && !MVAT(r - 1, c).inter, li = al && !MVAT(r, c - 1).inter;
-    int ictx = (au && al) ? ((li && ai) ? 3 : (li || ai)) : (au || al) ? 2 * (au ? ai : li) : 0;
-    ec_symbol(&t->ec, 1, t->intra_inter[ictx], 2);                                    /* is_inter */
-    int nlast = (au && !ai) + (al && !li), rctx = nlast > 0 ? 2 : 1;                  /* ref_count_ctx(n, 0) */
-    ec_symbol(&t->ec, 0, t->single_ref[rctx][0], 2);                                  /* single_ref_p1 = 0 (LAST..GOLDEN) */
-    ec_symbol(&t->ec, 0, t->single_ref[rctx][2], 2);                                  /* single_ref_p3 = 0 (LAST/LAST2) */
-    ec_symbol(&t->ec, 0, t->single_ref[rctx][3], 2);                                  /* single_ref_p4 = 0 (LAST) */
-    ec_symbol(&t->ec, mode == M_NEW ? 0 : 1, t->newmv[st.newmv_ctx], 2);
-    if (mode != M_NEW) {
-        ec_symbol(&t->ec, mode == M_GLOBAL ? 0 : 1, t->zeromv[st.zero_ctx], 2);
-        if (mode != M_GLOBAL) ec_symbol(&t->ec, 0, t->refmv[st.ref_ctx], 2);          /* NEARESTMV */
-    } else {
-        if (st.n > 1) {                                                               /* drl_mode = 0: RefMvIdx 0 */
-            int w0 = st.s[0].w, w1 = st.s[1].w;
-            int dctx = (w0 >= REF_CAT_LEVEL && w1 >= REF_CAT_LEVEL) ? 0 : (w0 >= REF_CAT_LEVEL) ? 1 : (w1 < REF_CAT_LEVEL) ? 2 : 0;
-            ec_symbol(&t->ec, 0, t->drl[dctx], 2);
-        }
-        write_mv_diff(t, mvr - pr, mvc - pc);
-    }
+    write_inter_mode_info(t, r, c, skip, &st, mode, mvr, mvc);
     write_residual(t, r, c, q, skip, 1);
     for (int dr = 0; dr < 2; dr++) for (int dc = 0; dc < 2; dc++) {
         MI(t->skip, r + dr, c + dc) = (uint8_t)skip; MI(t->ymode, r + dr, c + dc) = 0;
@@ -510,11 +524,82 @@ static void code_block_inter(T *t, int r, int c) {
     j->newmv_blocks += mode == M_NEW; j->nearest_blocks += mode == M_NEAREST; j->zero_blocks += mode == M_GLOBAL;
 }
 
+/* ===================== large (16/32/64) inter blocks without residual ===================== */
+static void reset_ctx(T *t, int r, int c, int n4) {            /* reset_block_context for a skipped block */
+    for (int i = 0; i < n4; i++) {
+        t->above_lvl[0][c + i] = t->above_dc[0][c + i] = 0; t->left_lvl[0][r + i] = t->left_dc[0][r + i] = 0; }
+    for (int p = 1; p < 3; p++) for (int i = 0; i < n4 / 2; i++) {
+        t->above_lvl[p][(c >> 1) + i] = t->above_dc[p][(c >> 1) + i] = 0;
+        t->left_lvl[p][(r >> 1) + i] = t->left_dc[p][(r >> 1) + i] = 0; }
+}
+
+typedef struct { int ok, mvr, mvc; MvStack st; } LargeDec;
+
+static void predict_inter(T *t, int x, int y, int w, int h, int mvr, int mvc) {      /* luma + chroma into recon */
+    tile_job *j = t->job;
+    mc_block(j->ref[0], j->ref_stride[0], j->width, j->height, x, y, w, h, mvr, mvc, 0, 0,
+             j->recon[0] + (size_t)y * j->recon_stride[0] + x, j->recon_stride[0]);
+    for (int p = 1; p < 3; p++)
+        mc_block(j->ref[p], j->ref_stride[p], (j->width + 1) >> 1, (j->height + 1) >> 1, x >> 1, y >> 1, w >> 1, h >> 1, mvr, mvc, 1, 1,
+                 j->recon[p] + (size_t)(y >> 1) * j->recon_stride[p] + (x >> 1), j->recon_stride[p]);
+}
+
+/* Decide whether the n4 x n4 block at (r,c) can be one inter block with no residual: a single motion vector
+ * must predict it so well that every 8x8 transform block would quantize to zero anyway (so quality is
+ * unchanged). On success the prediction is left in recon. */
+static LargeDec decide_large(T *t, int r, int c, int n4) {
+    tile_job *j = t->job; LargeDec d; memset(&d, 0, sizeof d);
+    if (!j->is_inter || r + n4 > t->mi_rows || c + n4 > t->mi_cols) return d;
+    find_mv_stack(t, r, c, n4, n4, &d.st);
+    const int x = c * 4, y = r * 4, size = n4 * 4;
+    if (j->debug_random_mv) {                                   /* test mode: random MV, residual dropped */
+        if (rnd(t) % 3) return d;
+        uint32_t k = rnd(t) % 4;
+        if (k == 0) { d.mvr = d.mvc = 0; }
+        else if (k == 1 && d.st.n) { d.mvr = d.st.s[0].r; d.mvc = d.st.s[0].c; }
+        else { d.mvr = ((int)(rnd(t) % 161) - 80) * 2; d.mvc = ((int)(rnd(t) % 161) - 80) * 2; }
+        predict_inter(t, x, y, size, size, d.mvr, d.mvc); d.ok = 1; return d;
+    }
+    int cr[3], cc[3], nc = 0;
+    cr[nc] = 0; cc[nc++] = 0;
+    if (d.st.n) { cr[nc] = d.st.s[0].r; cc[nc++] = d.st.s[0].c; }
+    if (j->me_mvx) { int bi = (r >> 2) * j->me_bw + (c >> 2); cr[nc] = j->me_mvy[bi] * 8; cc[nc++] = j->me_mvx[bi] * 8; }
+    for (int k = 0; k < nc; k++) {
+        predict_inter(t, x, y, size, size, cr[k], cc[k]);
+        int zero = 1;
+        for (int rr = r; rr < r + n4 && zero; rr += 2) for (int c2 = c; c2 < c + n4 && zero; c2 += 2) {
+            Q q[3]; zero = residual_quant(t, rr, c2, q);
+        }
+        if (zero) { d.mvr = cr[k]; d.mvc = cc[k]; d.ok = 1; return d; }
+    }
+    return d;
+}
+
+static void emit_large(T *t, int r, int c, int n4, const LargeDec *d) {
+    int pr = d->st.n ? d->st.s[0].r : 0, pc = d->st.n ? d->st.s[0].c : 0;
+    int mode = (d->mvr == 0 && d->mvc == 0) ? M_GLOBAL : (d->st.n && d->mvr == pr && d->mvc == pc) ? M_NEAREST : M_NEW;
+    write_inter_mode_info(t, r, c, 1, &d->st, mode, d->mvr, d->mvc);
+    reset_ctx(t, r, c, n4);
+    int lg = 0; while ((1 << lg) < n4) lg++;
+    for (int dr = 0; dr < n4; dr++) for (int dc = 0; dc < n4; dc++) {
+        MI(t->skip, r + dr, c + dc) = 1; MI(t->ymode, r + dr, c + dc) = 0;
+        MI(t->wlog2, r + dr, c + dc) = (uint8_t)lg; MI(t->hlog2, r + dr, c + dc) = (uint8_t)lg;
+        MiMv *m = &MVAT(r + dr, c + dc); m->inter = 1; m->r = (int16_t)d->mvr; m->c = (int16_t)d->mvc; m->newmv = mode == M_NEW;
+    }
+    tile_job *j = t->job;
+    j->inter_blocks++; j->skip_blocks++; j->large_blocks++;
+    j->newmv_blocks += mode == M_NEW; j->nearest_blocks += mode == M_NEAREST; j->zero_blocks += mode == M_GLOBAL;
+}
+
 static void decode_partition(T *t, int r, int c, int n4) {
     if (r >= t->mi_rows || c >= t->mi_cols) return;
-    write_partition(t, r, c, n4);
+    if (n4 > 2) {
+        LargeDec d = decide_large(t, r, c, n4);
+        if (d.ok) { write_partition(t, r, c, n4, PART_NONE); emit_large(t, r, c, n4, &d); return; }
+    }
+    write_partition(t, r, c, n4, n4 == 2 ? PART_NONE : PART_SPLIT);
     if (n4 == 2) { if (t->job->is_inter) code_block_inter(t, r, c); else code_block(t, r, c); return; }
-    int h = n4 >> 1;                                            /* always SPLIT above 8x8 */
+    int h = n4 >> 1;
     decode_partition(t, r, c, h); decode_partition(t, r, c + h, h);
     decode_partition(t, r + h, c, h); decode_partition(t, r + h, c + h, h);
 }
@@ -554,7 +639,7 @@ int tile_encode(tile_job *j, uint8_t **out, size_t *size) {
     COPYQ(t->br, av1_default_coeff_lps_multi_cdfs, q);
     COPYQ(t->dc_sign, av1_default_dc_sign_cdfs, q);
     if (ec_init(&t->ec, n * 256 + 4096)) { free(t->mvi); free(t->skip); free(t); return AV1C_ERR_ALLOC; }
-    t->ec.adapt = j->adapt; j->nonzero = 0; j->inter_blocks = j->skip_blocks = j->newmv_blocks = j->nearest_blocks = j->zero_blocks = 0;
+    t->ec.adapt = j->adapt; j->nonzero = 0; j->inter_blocks = j->skip_blocks = j->newmv_blocks = j->nearest_blocks = j->zero_blocks = j->large_blocks = 0;
     for (int sr = 0; sr < t->mi_rows; sr += 16)
         for (int sc = 0; sc < t->mi_cols; sc += 16) decode_partition(t, sr, sc, 16);
     *out = ec_finish(&t->ec, size);
