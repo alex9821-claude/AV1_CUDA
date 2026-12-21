@@ -20,6 +20,8 @@
 
 #include <av1cuda.h>
 
+#include <limits.h>
+
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/rational.h"
@@ -56,6 +58,7 @@ static av_cold int av1cuda_init(AVCodecContext *avctx)
     /* FFmpeg convention: gop_size 0 = intra only, <0 = unlimited. av1cuda: keyint 1 = intra only, 0 = unlimited. */
     cfg.keyint   = avctx->gop_size < 0 ? 0 : avctx->gop_size == 0 ? 1 : avctx->gop_size;
     cfg.me_range = s->me_range;
+    cfg.bitrate  = avctx->bit_rate > 0 ? (int)FFMIN(avctx->bit_rate, INT_MAX) : 0;   /* -b:v: average-bitrate mode */
 
     s->enc = av1c_create(&cfg);
     if (!s->enc) {
@@ -129,7 +132,7 @@ static av_cold int av1cuda_close(AVCodecContext *avctx)
 #define OFFSET(x) offsetof(Av1CudaContext, x)
 #define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
 static const AVOption options[] = {
-    { "qp",       "Base quantizer index (1-255, lower is better quality)", OFFSET(qp),       AV_OPT_TYPE_INT,  { .i64 = 100 }, 1, 255, VE },
+    { "qp",       "Base quantizer index (1-255, lower is better quality); starting point when -b:v is set", OFFSET(qp),       AV_OPT_TYPE_INT,  { .i64 = 100 }, 1, 255, VE },
     { "me-range", "Motion search range in pixels",                         OFFSET(me_range), AV_OPT_TYPE_INT,  { .i64 = 16  }, 1, 127, VE },
     { "cuda",     "Use the CUDA backend for motion search if available",   OFFSET(use_cuda), AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
     { NULL },

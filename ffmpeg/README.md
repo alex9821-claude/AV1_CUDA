@@ -28,12 +28,14 @@ runs the checks listed below. Run it after any change to the library API.
 
 ```sh
 ffmpeg -i in.mp4 -c:v libav1cuda -qp 90 -g 120 out.mp4
-ffmpeg -i in.y4m -c:v libav1cuda -qp 70 -me-range 32 out.mkv
+ffmpeg -i in.y4m -c:v libav1cuda -qp 70 -me-range 32 out.mkv      # fixed quantizer
+ffmpeg -i in.mp4 -c:v libav1cuda -b:v 2M -g 120 out.mp4           # average bitrate
 ```
 
 | option | meaning |
 |---|---|
-| `-qp N` | base quantizer index 1..255 (default 100); lower is better quality |
+| `-qp N` | base quantizer index 1..255 (default 100); lower is better quality; the starting point when `-b:v` is set |
+| `-b:v RATE` | average-bitrate mode (per-frame quantizer control) |
 | `-me-range N` | motion search range in pixels (default 16, max 127) |
 | `-cuda 0/1` | use the CUDA backend for motion search (default 1; falls back to the CPU if unavailable) |
 | `-g N` | key frame interval: `0` intra only, negative = never re-key, default FFmpeg's 12 |
