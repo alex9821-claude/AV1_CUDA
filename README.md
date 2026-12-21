@@ -10,7 +10,7 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 
 > **Status: early but verified.** The bitstreams are real AV1: every stream this encoder produces is
 > checked to decode in [dav1d](https://code.videolan.org/videolan/dav1d) to *exactly* the picture the encoder
-> reconstructed, across a 480-configuration stress matrix. Coverage of AV1's toolset is still narrow, so
+> reconstructed, across a 600-configuration stress matrix. Coverage of AV1's toolset is still narrow, so
 > compression efficiency is far from production encoders. See [`docs/STATUS.md`](docs/STATUS.md).
 
 ## What works today
@@ -22,7 +22,8 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 | Inter frames: single reference, 8x8 coded blocks plus 16/32/64 skip blocks, NEWMV/NEARESTMV/NEARMV/GLOBALMV, quarter-pel luma and 1/8-pel chroma MC, full-pel GPU/CPU search + CPU quarter-pel refinement, NEARMV/DRL | verified |
 | Motion search on the GPU (CUDA) | written, **not yet run on a GPU** (see [`docs/GPU_TESTING.md`](docs/GPU_TESTING.md)) |
 | FFmpeg encoder (`libav1cuda`, IVF/MP4/MKV) | verified on the CPU backend; CUDA path untested |
-| Directional intra, coded blocks above 8x8, loop filters, rate control, multi-reference | not implemented |
+| Average-bitrate rate control (`--bitrate`, `-b:v`) | verified: within ~2% on smooth/sub-pel/static content, ~10% worst reachable case |
+| Directional intra, coded blocks above 8x8, loop filters, multi-reference | not implemented |
 
 On a clip with global motion, inter coding is ~64% smaller than all-intra at slightly higher PSNR.
 Chroma is coded (4x4 transforms per 8x8 luma block) and checked against dav1d in all three planes.
@@ -65,6 +66,7 @@ build/av1cuda in.y4m -q 100 --cuda --range 32 -o out.ivf
 | `--cuda` | use the CUDA backend for motion search (falls back to CPU if unavailable) |
 | `--range N` | motion search range in pixels, default 16, max 127 |
 | `--keyint N` | key frame every N frames (0 = only the first) |
+| `--bitrate KBPS` | average-bitrate mode: the quantizer is adapted per frame to hit the target (`-q` is the starting point) |
 | `-o file.ivf` | write an IVF file |
 | `--recon file.yuv` | dump the encoder's reconstruction (used by the tests) |
 | `--random-mv` | test mode: random motion vectors, to exercise the inter syntax |
@@ -78,7 +80,8 @@ Play or decode the result with any AV1 decoder, e.g. `ffplay out.ivf` or `dav1d 
 #include <av1cuda.h>
 
 av1c_config cfg = { .width = 1280, .height = 720, .fps_num = 30, .fps_den = 1,
-                    .qindex = 100, .use_cuda = 1, .keyint = 60, .me_range = 32 };
+                    .qindex = 100, .use_cuda = 1, .keyint = 60, .me_range = 32,
+                    .bitrate = 4000000 /* optional: 4 Mbit/s average; 0 = fixed quantizer */ };
 av1c_encoder *enc = av1c_create(&cfg);
 
 av1c_frame f = { .plane = { y, u, v }, .stride = { 1280, 640, 640 } };   // 8-bit 4:2:0
@@ -98,9 +101,9 @@ carry the sequence header).
 
 ```python
 import numpy as np, av1cuda            # needs libav1cuda on LD_LIBRARY_PATH or AV1CUDA_LIB=/path/libav1cuda.so
-enc = av1cuda.Encoder(1280, 720, qindex=100, cuda=True, keyint=60, me_range=32)
+enc = av1cuda.Encoder(1280, 720, qindex=100, cuda=True, keyint=60, me_range=32, bitrate=0)   # bitrate in bit/s, 0 = fixed qindex
 r = enc.encode_frame(y, u, v)          # uint8 arrays: (720,1280), (360,640), (360,640)
-r["packet"], r["key"], r["psnr_y"], r["psnr_u"], r["psnr_v"], r["me_ms"]
+r["packet"], r["key"], r["qindex"], r["psnr_y"], r["psnr_u"], r["psnr_v"], r["me_ms"]
 ```
 
 The wrapper checks at import that its ctypes structs match the C header's sizes.
@@ -123,7 +126,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 * `kernels`: unit tests for the CPU reference kernels; with CUDA built, also compares the CUDA motion search with the CPU one (must be identical).
-* `dav1d_bitexact`: encodes a matrix of sizes, contents, quantizers and modes (motion search, random MVs, periodic key frames, all-intra),
+* `dav1d_bitexact`: encodes a matrix of sizes, contents, quantizers and modes (motion search, random MVs, periodic key frames, all-intra, rate-controlled),
   decodes each with dav1d (via PyAV) and requires all three decoded planes to equal the encoder's reconstruction exactly, frame by frame.
   This is the real correctness gate: any mistake in a syntax element, context or prediction desynchronises the decoder and fails it.
 * `scripts/gpu_selftest.sh`: the GPU validation procedure, see [`docs/GPU_TESTING.md`](docs/GPU_TESTING.md).

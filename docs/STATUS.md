@@ -6,7 +6,7 @@
 - README, `docs/ARCHITECTURE.md`, `docs/GPU_TESTING.md`, `NOTICE`/`LICENSE`/`PATENTS.md`.
 - Test gates: unit tests, dav1d bit-exact matrix (also run under ASan+UBSan), compile-only CUDA CI job, `scripts/gpu_selftest.sh`.
 
-Gate for everything marked VERIFIED: `python3 tests/stress_dav1d.py` (480 configs: 6 sizes x 5 contents x 4 q
+Gate for everything marked VERIFIED: `python3 tests/stress_dav1d.py` (600 configs: 6 sizes x 5 contents x 4 q
 x {motion search, random MVs, periodic keyframes}, 5 frames each) must report all configs bit-exact against
 dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after every change.
 
@@ -26,6 +26,9 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 - Motion search through the backend interface, CPU implementation. Real motion: 64% smaller than all-intra.
 - FFmpeg encoder `libav1cuda` (patch in ffmpeg/, scripts/test_ffmpeg.sh): packets byte-identical to the CLI, dav1d-exact decode of IVF/MP4/MKV,
   av1C extradata, -g semantics, odd sizes, scale filter in front. CPU backend only.
+- Rate control (average bitrate): per-frame quantizer from inter-frame bit feedback with GOP budgeting and a 30-frame drift repayment; key frames at
+  q-6. Within ~2% of target on smooth/sub-pel/static clips at 150-1000 kbps (320x192), <=10% worst reachable case; unreachable targets (noise floor,
+  q at its limit) saturate instead of oscillating. Decode stays bit-exact with the changing quantizer. Also via FFmpeg `-b:v`.
 - C API + CLI + Python wrapper (struct sizes checked at import via `av1c_abi_size`).
 
 ## WRITTEN BUT NEVER RUN (no GPU/nvcc in the dev sandbox)
