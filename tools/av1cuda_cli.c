@@ -29,7 +29,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--recon") && i + 1 < argc) reconp = argv[++i];
         else in = argv[i];
     }
-    if (!in) { fprintf(stderr, "usage: %s in.y4m [-q 0..255] [--cuda]\n", argv[0]); return 2; }
+    if (!in) { fprintf(stderr, "usage: %s in.y4m [-q 1..255] [--cuda] [--range px] [--keyint N] [-o out.ivf] [--recon out.yuv] [--random-mv]\n", argv[0]); return 2; }
     FILE *f = fopen(in, "rb"); if (!f) { perror(in); return 1; }
     char line[1024]; int w = 0, h = 0, fn = 30, fd = 1;
     if (!read_line(f, line, sizeof line) || strncmp(line, "YUV4MPEG2", 9)) { fprintf(stderr, "not a Y4M file\n"); return 1; }

@@ -115,6 +115,19 @@ int av1c_get_headers(av1c_encoder *e, uint8_t **d, size_t *n) {
     return e ? obu_write_headers(e->cfg.width, e->cfg.height, d, n) : AV1C_ERR_PARAM;
 }
 
+int av1c_get_extradata(av1c_encoder *e, uint8_t **d, size_t *n) {
+    if (!e || !d || !n) return AV1C_ERR_PARAM;
+    uint8_t seq[64]; int m = obu_write_seq(e->cfg.width, e->cfg.height, seq);
+    if (m < 0) return AV1C_ERR_ALLOC;
+    uint8_t *buf = malloc((size_t)m + 4); if (!buf) return AV1C_ERR_ALLOC;
+    buf[0] = 0x81;                                  /* marker = 1, version = 1 */
+    buf[1] = (uint8_t)((0 << 5) | AV1C_SEQ_LEVEL_IDX);   /* seq_profile 0, level */
+    buf[2] = 0x0C;                                  /* tier 0, 8-bit, colour, 4:2:0, chroma position unknown */
+    buf[3] = 0;                                     /* no initial presentation delay */
+    memcpy(buf + 4, seq, (size_t)m);
+    *d = buf; *n = (size_t)m + 4; return AV1C_OK;
+}
+
 int av1c_receive_packet(av1c_encoder *e, uint8_t **d, size_t *n) {
     if (!e || !e->pkt) return AV1C_ERR_PARAM;
     *d = e->pkt; *n = e->pkt_size; e->pkt = NULL; e->pkt_size = 0; return AV1C_OK;

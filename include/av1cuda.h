@@ -51,6 +51,10 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out);
 /* Temporal delimiter + sequence header OBUs. Caller frees with av1c_free. */
 int av1c_get_headers(av1c_encoder *e, uint8_t **data, size_t *size);
 
+/* AV1CodecConfigurationRecord ("av1C" box payload: 4 bytes + sequence header OBU) for MP4/Matroska extradata.
+ * Caller frees with av1c_free. */
+int av1c_get_extradata(av1c_encoder *e, uint8_t **data, size_t *size);
+
 /* Takes the packet for the last encoded frame (TD + [seq hdr] + frame OBU). Caller frees. */
 int av1c_receive_packet(av1c_encoder *e, uint8_t **data, size_t *size);
 

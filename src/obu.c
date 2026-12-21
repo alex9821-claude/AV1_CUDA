@@ -30,7 +30,7 @@ static int seq_payload(int width, int height, bitwriter *wp) {
     bw_put(&w, 0, 1);            /* initial_display_delay_present_flag */
     bw_put(&w, 0, 5);            /* operating_points_cnt_minus_1 */
     bw_put(&w, 0, 12);           /* operating_point_idc[0] */
-    int level = 13;              /* 5.1: generous default */
+    int level = AV1C_SEQ_LEVEL_IDX;   /* 5.1: generous default */
     bw_put(&w, level, 5);        /* seq_level_idx[0] */
     if (level > 7) bw_put(&w, 0, 1);  /* seq_tier[0] */
     bw_put(&w, wb - 1, 4);       /* frame_width_bits_minus_1 */
