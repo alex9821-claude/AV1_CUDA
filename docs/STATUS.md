@@ -44,7 +44,7 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 3. Inter tools: multiple references, bidirectional/compound, order hints,
    temporal MVs, OBMC/warped motion, switchable interp filters.
 4. In-loop filters: deblocking, CDEF, loop restoration (all disabled; frame header says so).
-5. RDO/mode decision, rate control, lookahead, scene-cut; multi-tile and threading.
+5. Full RDO (current decisions are SATD/SAD heuristics), lookahead and scene-cut, CRF and two-pass modes, VBV constraints; multi-tile and threading.
 6. GPU residency: keep source/recon frames on the device; GPU wavefront recon; move analysis (SATD, mode costs) to CUDA.
 7. CUDA-frame input to the FFmpeg encoder (AV_PIX_FMT_CUDA); Python: device-pointer input, 10-bit; upstreaming the FFmpeg patch.
 
