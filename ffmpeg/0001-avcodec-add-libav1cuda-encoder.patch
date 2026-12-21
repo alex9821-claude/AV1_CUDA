@@ -1,0 +1,226 @@
+diff --git a/configure b/configure
+index 4ade8b4..7ef3b63 100755
+--- a/configure
++++ b/configure
+@@ -282,6 +282,7 @@ External library support:
+   --enable-libspeex        enable Speex de/encoding via libspeex [no]
+   --enable-libsrt          enable Haivision SRT protocol via libsrt [no]
+   --enable-libssh          enable SFTP protocol via libssh [no]
++  --enable-libav1cuda      enable AV1 encoding via av1cuda (CUDA-assisted) [no]
+   --enable-libsvtav1       enable AV1 encoding via SVT [no]
+   --enable-libsvtjpegxs    enable JPEGXS encoding/decoding via SVT [no]
+   --enable-libtensorflow   enable TensorFlow as a DNN module backend
+@@ -2117,6 +2118,7 @@ EXTERNAL_LIBRARY_LIST="
+     libspeex
+     libsrt
+     libssh
++    libav1cuda
+     libsvtav1
+     libsvtjpegxs
+     libtensorflow
+@@ -3876,6 +3878,7 @@ libshine_encoder_select="audio_frame_queue mpegaudioheader"
+ libspeex_decoder_deps="libspeex"
+ libspeex_encoder_deps="libspeex"
+ libspeex_encoder_select="audio_frame_queue"
++libav1cuda_encoder_deps="libav1cuda"
+ libsvtav1_encoder_deps="libsvtav1"
+ libsvtjpegxs_encoder_deps="libsvtjpegxs"
+ libsvtjpegxs_decoder_deps="libsvtjpegxs"
+@@ -7436,6 +7439,7 @@ enabled libsoxr           && require libsoxr soxr.h soxr_create -lsoxr
+ enabled libssh            && require_pkg_config libssh "libssh >= 0.6.0" libssh/sftp.h sftp_init
+ enabled libspeex          && require_pkg_config libspeex speex speex/speex.h speex_decoder_init
+ enabled libsrt            && require_pkg_config libsrt "srt >= 1.3.0" srt/srt.h srt_socket
++enabled libav1cuda        && require_pkg_config libav1cuda av1cuda av1cuda.h av1c_create
+ enabled libsvtav1         && require_pkg_config libsvtav1 "SvtAv1Enc >= 0.9.0" EbSvtAv1Enc.h svt_av1_enc_init_handle
+ enabled libsvtjpegxs      && require_pkg_config libsvtjpegxs "SvtJpegxs >= 0.10.0" SvtJpegxsEnc.h svt_jpeg_xs_encoder_init
+ enabled libtensorflow     && require libtensorflow tensorflow/c/c_api.h TF_Version -ltensorflow
+diff --git a/libavcodec/Makefile b/libavcodec/Makefile
+index eb75302..1aba917 100644
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -1229,6 +1229,7 @@ OBJS-$(CONFIG_LIBRSVG_DECODER)            += librsvgdec.o
+ OBJS-$(CONFIG_LIBSHINE_ENCODER)           += libshine.o
+ OBJS-$(CONFIG_LIBSPEEX_DECODER)           += libspeexdec.o
+ OBJS-$(CONFIG_LIBSPEEX_ENCODER)           += libspeexenc.o
++OBJS-$(CONFIG_LIBAV1CUDA_ENCODER)         += libav1cuda.o
+ OBJS-$(CONFIG_LIBSVTAV1_ENCODER)          += libsvtav1.o
+ OBJS-$(CONFIG_LIBSVTJPEGXS_DECODER)       += libsvtjpegxsdec.o
+ OBJS-$(CONFIG_LIBSVTJPEGXS_ENCODER)       += libsvtjpegxsenc.o
+diff --git a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c
+index fe2499b..6a3a970 100644
+--- a/libavcodec/allcodecs.c
++++ b/libavcodec/allcodecs.c
+@@ -816,6 +816,7 @@ extern const FFCodec ff_librsvg_decoder;
+ extern const FFCodec ff_libshine_encoder;
+ extern const FFCodec ff_libspeex_encoder;
+ extern const FFCodec ff_libspeex_decoder;
++extern const FFCodec ff_libav1cuda_encoder;
+ extern const FFCodec ff_libsvtav1_encoder;
+ extern const FFCodec ff_libsvtjpegxs_encoder;
+ extern const FFCodec ff_libsvtjpegxs_decoder;
+diff --git a/libavcodec/libav1cuda.c b/libavcodec/libav1cuda.c
+new file mode 100644
+index 0000000..68d52b6
+--- /dev/null
++++ b/libavcodec/libav1cuda.c
+@@ -0,0 +1,160 @@
++/*
++ * AV1 encoding via the av1cuda library (https://github.com/ -- see README of the av1cuda project)
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include <av1cuda.h>
++
++#include "libavutil/mem.h"
++#include "libavutil/opt.h"
++#include "libavutil/rational.h"
++
++#include "avcodec.h"
++#include "codec_internal.h"
++#include "encode.h"
++
++typedef struct Av1CudaContext {
++    const AVClass *class;
++    av1c_encoder  *enc;
++    int qp;           /* AV1 base_q_idx, 1..255 */
++    int me_range;     /* motion search range in pixels */
++    int use_cuda;     /* request the CUDA backend (falls back to the CPU) */
++} Av1CudaContext;
++
++static av_cold int av1cuda_init(AVCodecContext *avctx)
++{
++    Av1CudaContext *s = avctx->priv_data;
++    av1c_config cfg = { 0 };
++    AVRational fr;
++
++    if (avctx->width < 16 || avctx->height < 16) {
++        av_log(avctx, AV_LOG_ERROR, "libav1cuda needs at least 16x16 pixels, got %dx%d\n", avctx->width, avctx->height);
++        return AVERROR(EINVAL);
++    }
++    fr = avctx->framerate.num > 0 ? avctx->framerate : av_inv_q(avctx->time_base);
++    cfg.width    = avctx->width;
++    cfg.height   = avctx->height;
++    cfg.fps_num  = fr.num > 0 ? fr.num : 30;
++    cfg.fps_den  = fr.den > 0 ? fr.den : 1;
++    cfg.qindex   = s->qp;
++    cfg.use_cuda = s->use_cuda;
++    /* FFmpeg convention: gop_size 0 = intra only, <0 = unlimited. av1cuda: keyint 1 = intra only, 0 = unlimited. */
++    cfg.keyint   = avctx->gop_size < 0 ? 0 : avctx->gop_size == 0 ? 1 : avctx->gop_size;
++    cfg.me_range = s->me_range;
++
++    s->enc = av1c_create(&cfg);
++    if (!s->enc) {
++        av_log(avctx, AV_LOG_ERROR, "av1c_create failed (check qp 1..255 and frame size)\n");
++        return AVERROR(EINVAL);
++    }
++
++    if (avctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER) {      /* av1C record for MP4 / Matroska */
++        uint8_t *rec = NULL; size_t n = 0;
++        if (av1c_get_extradata(s->enc, &rec, &n) != AV1C_OK)
++            return AVERROR_EXTERNAL;
++        avctx->extradata = av_mallocz(n + AV_INPUT_BUFFER_PADDING_SIZE);
++        if (!avctx->extradata) {
++            av1c_free(rec);
++            return AVERROR(ENOMEM);
++        }
++        memcpy(avctx->extradata, rec, n);
++        avctx->extradata_size = n;
++        av1c_free(rec);
++    }
++    return 0;
++}
++
++static int av1cuda_encode(AVCodecContext *avctx, AVPacket *pkt, const AVFrame *frame, int *got_packet)
++{
++    Av1CudaContext *s = avctx->priv_data;
++    av1c_frame f;
++    av1c_stats st;
++    uint8_t *data = NULL;
++    size_t size = 0;
++    int ret;
++
++    if (!frame)                         /* no delayed frames: nothing to flush */
++        return 0;
++
++    for (int i = 0; i < 3; i++) {
++        f.plane[i]  = frame->data[i];
++        f.stride[i] = frame->linesize[i];
++    }
++    ret = av1c_encode_frame(s->enc, &f, &st);
++    if (ret != AV1C_OK) {
++        av_log(avctx, AV_LOG_ERROR, "av1c_encode_frame failed: %d\n", ret);
++        return AVERROR_EXTERNAL;
++    }
++    if (av1c_receive_packet(s->enc, &data, &size) != AV1C_OK)
++        return AVERROR_EXTERNAL;
++
++    ret = ff_get_encode_buffer(avctx, pkt, size, 0);
++    if (ret < 0) {
++        av1c_free(data);
++        return ret;
++    }
++    memcpy(pkt->data, data, size);
++    av1c_free(data);
++
++    pkt->pts = pkt->dts = frame->pts;
++    if (st.is_key)
++        pkt->flags |= AV_PKT_FLAG_KEY;
++    *got_packet = 1;
++    return 0;
++}
++
++static av_cold int av1cuda_close(AVCodecContext *avctx)
++{
++    Av1CudaContext *s = avctx->priv_data;
++    av1c_destroy(s->enc);
++    s->enc = NULL;
++    return 0;
++}
++
++#define OFFSET(x) offsetof(Av1CudaContext, x)
++#define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
++static const AVOption options[] = {
++    { "qp",       "Base quantizer index (1-255, lower is better quality)", OFFSET(qp),       AV_OPT_TYPE_INT,  { .i64 = 100 }, 1, 255, VE },
++    { "me-range", "Motion search range in pixels",                         OFFSET(me_range), AV_OPT_TYPE_INT,  { .i64 = 16  }, 1, 127, VE },
++    { "cuda",     "Use the CUDA backend for motion search if available",   OFFSET(use_cuda), AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
++    { NULL },
++};
++
++static const AVClass class = {
++    .class_name = "libav1cuda",
++    .item_name  = av_default_item_name,
++    .option     = options,
++    .version    = LIBAVUTIL_VERSION_INT,
++};
++
++const FFCodec ff_libav1cuda_encoder = {
++    .p.name         = "libav1cuda",
++    CODEC_LONG_NAME("av1cuda AV1 encoder (CUDA-assisted)"),
++    .p.type         = AVMEDIA_TYPE_VIDEO,
++    .p.id           = AV_CODEC_ID_AV1,
++    .p.capabilities = AV_CODEC_CAP_DR1,
++    .priv_data_size = sizeof(Av1CudaContext),
++    .p.priv_class   = &class,
++    .init           = av1cuda_init,
++    FF_CODEC_ENCODE_CB(av1cuda_encode),
++    .close          = av1cuda_close,
++    .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP,
++    CODEC_PIXFMTS(AV_PIX_FMT_YUV420P),
++    .color_ranges   = AVCOL_RANGE_MPEG,
++    .p.wrapper_name = "libav1cuda",
++};

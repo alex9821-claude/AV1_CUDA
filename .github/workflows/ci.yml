@@ -19,3 +19,10 @@ jobs:
       - run: apt-get update && apt-get install -y cmake build-essential
       - run: cmake -S . -B build -DAV1C_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES="61;75;86;89"
       - run: cmake --build build -j
+  ffmpeg:           # builds a minimal FFmpeg with the libav1cuda patch and checks output equivalence + decode
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake build-essential python3-pip
+      - run: pip install av numpy
+      - run: scripts/test_ffmpeg.sh
