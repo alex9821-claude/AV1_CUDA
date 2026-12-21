@@ -24,11 +24,13 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
   (1/2 then 1/4 pel, 8 neighbours) around the best candidate: 21% smaller on sub-pixel motion at higher PSNR. Random-MV mode picks arbitrary
   stack entries/predictors so the DRL syntax is exercised.
 - Motion search through the backend interface, CPU implementation. Real motion: 64% smaller than all-intra.
+- FFmpeg encoder `libav1cuda` (patch in ffmpeg/, scripts/test_ffmpeg.sh): packets byte-identical to the CLI, dav1d-exact decode of IVF/MP4/MKV,
+  av1C extradata, -g semantics, odd sizes, scale filter in front. CPU backend only.
 - C API + CLI + Python wrapper (struct sizes checked at import via `av1c_abi_size`).
 
 ## WRITTEN BUT NEVER RUN (no GPU/nvcc in the dev sandbox)
 - `src/kernels.cu`: motion-search kernel (`k_me_sad16`, used when `use_cuda=1`) and an 8x8 DCT/quant kernel
-  (not on the encode path yet). Only syntax-checked (as C++ against stub CUDA declarations). Procedure:
+  (not on the encode path yet). The FFmpeg `-cuda 1` path is the same code. Only syntax-checked (as C++ against stub CUDA declarations). Procedure:
   `scripts/gpu_selftest.sh` (see docs/GPU_TESTING.md). Search range must stay <= 127 (packed sort key).
 - Pascal-specific: nothing assumed beyond `__syncthreads`; profile occupancy/shared-memory use on a real GTX 10xx.
 
@@ -41,7 +43,7 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 4. In-loop filters: deblocking, CDEF, loop restoration (all disabled; frame header says so).
 5. RDO/mode decision, rate control, lookahead, scene-cut; multi-tile and threading.
 6. GPU residency: keep source/recon frames on the device; GPU wavefront recon; move analysis (SATD, mode costs) to CUDA.
-7. FFmpeg encoder (`libavcodec`), CUDA-frame input (AV_PIX_FMT_CUDA); Python: device-pointer input, 10-bit.
+7. CUDA-frame input to the FFmpeg encoder (AV_PIX_FMT_CUDA); Python: device-pointer input, 10-bit; upstreaming the FFmpeg patch.
 
 ## Known limitations / assumptions
 - 8-bit 4:2:0, even MVs only (allow_high_precision_mv = 0), error-resilient inter frames (no CDF carry-over between frames).

@@ -21,7 +21,8 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 | Intra frames: luma DC/V/H/Paeth/Smooth(3) prediction chosen by SATD + true signalling cost, chroma DC, 8x8/4x4 transforms | verified |
 | Inter frames: single reference, 8x8 coded blocks plus 16/32/64 skip blocks, NEWMV/NEARESTMV/NEARMV/GLOBALMV, quarter-pel luma and 1/8-pel chroma MC, full-pel GPU/CPU search + CPU quarter-pel refinement, NEARMV/DRL | verified |
 | Motion search on the GPU (CUDA) | written, **not yet run on a GPU** (see [`docs/GPU_TESTING.md`](docs/GPU_TESTING.md)) |
-| Larger blocks, other intra modes, loop filters, rate control, FFmpeg | not implemented |
+| FFmpeg encoder (`libav1cuda`, IVF/MP4/MKV) | verified on the CPU backend; CUDA path untested |
+| Directional intra, coded blocks above 8x8, loop filters, rate control, multi-reference | not implemented |
 
 On a clip with global motion, inter coding is ~64% smaller than all-intra at slightly higher PSNR.
 Chroma is coded (4x4 transforms per 8x8 luma block) and checked against dav1d in all three planes.
@@ -103,6 +104,17 @@ r["packet"], r["key"], r["psnr_y"], r["psnr_u"], r["psnr_v"], r["me_ms"]
 ```
 
 The wrapper checks at import that its ctypes structs match the C header's sizes.
+
+### FFmpeg
+
+`ffmpeg/` contains a `libav1cuda` encoder for FFmpeg (a patch against current FFmpeg master). Once applied:
+
+```sh
+ffmpeg -i in.mp4 -c:v libav1cuda -qp 90 -g 120 out.mkv
+```
+
+IVF, MP4 and Matroska output are supported (with a proper `av1C` record). See [`ffmpeg/README.md`](ffmpeg/README.md);
+`scripts/test_ffmpeg.sh` builds FFmpeg and verifies the integration end to end.
 
 ## Testing
 

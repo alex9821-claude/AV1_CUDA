@@ -27,6 +27,14 @@ It builds for exactly your GPU's compute capability and runs four stages, loggin
 If stage 2 fails but stage 1 passes, the likely culprit is data transfer (strides/padding) in `cu_me_sad16`;
 if stage 1 fails, look at the tie-break key packing in `k_me_sad16` (`range` must stay <= 127).
 
+## FFmpeg with the GPU backend (optional)
+
+```sh
+AV1C_CMAKE_ARGS="-DAV1C_WITH_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=61" AV1C_FFMPEG_CUDA=1 scripts/test_ffmpeg.sh
+```
+
+builds FFmpeg against a CUDA-enabled av1cuda and additionally requires `-cuda 1` output to equal the CPU output.
+
 ## Manual steps
 
 ```sh
