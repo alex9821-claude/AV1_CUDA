@@ -6,6 +6,8 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 include(GNUInstallDirs)
+# Installed binaries find the installed library relative to themselves, so a relocated prefix works without LD_LIBRARY_PATH.
+set(CMAKE_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
 
 option(AV1C_WITH_CUDA "Build the CUDA backend when a CUDA compiler is available" ON)
 option(AV1C_BUILD_TESTS "Build unit tests and register the dav1d stress test" ON)
