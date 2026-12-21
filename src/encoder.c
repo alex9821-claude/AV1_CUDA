@@ -19,10 +19,36 @@ struct av1c_encoder {
     uint8_t *pkt; size_t pkt_size;     /* pending packet */
     uint8_t *ref[3]; int have_ref;     /* previous reconstruction (LAST), padded like recon */
     int16_t *me_mvx, *me_mvy; uint32_t *me_sad; int me_bw, me_bh;
+    double rc_q, kf_bits, total_budget, total_spent;   /* rate control state */
 };
 
+/* ---- rate control (average bitrate) ----
+ * Inter frames steer the quantizer: dq = 20 * log2(bits / target). The inter-frame target is the GOP budget minus
+ * what the key frame consumed, spread over the remaining frames, plus a drift term that repays accumulated
+ * over/undershoot over ~30 frames. Key frames are coded 6 index steps finer than the current quantizer. */
+static int clamp_q(double q) { return q < 1 ? 1 : q > 255 ? 255 : (int)lround(q); }
+static int rc_pick_q(const av1c_encoder *e, int is_key) {
+    if (e->cfg.bitrate <= 0) return e->cfg.qindex;
+    int q = clamp_q(e->rc_q);
+    return is_key ? clamp_q(q - 6) : q;
+}
+static void rc_update(av1c_encoder *e, int is_key, double bits) {
+    if (e->cfg.bitrate <= 0) return;
+    double fps = (double)e->cfg.fps_num / (e->cfg.fps_den > 0 ? e->cfg.fps_den : 1);
+    double per_frame = e->cfg.bitrate / (fps > 0 ? fps : 30.0);
+    e->total_budget += per_frame; e->total_spent += bits;
+    if (is_key) { e->kf_bits = bits; return; }
+    double target = per_frame;
+    if (e->cfg.keyint > 1) target = (per_frame * e->cfg.keyint - e->kf_bits) / (e->cfg.keyint - 1);
+    target += (e->total_budget - e->total_spent) / 30.0;
+    if (target < 0.3 * per_frame) target = 0.3 * per_frame;
+    double dq = 20.0 * log2((bits > 1 ? bits : 1) / target);
+    dq = dq < -10 ? -10 : dq > 10 ? 10 : dq;
+    e->rc_q += dq; if (e->rc_q < 1) e->rc_q = 1; if (e->rc_q > 255) e->rc_q = 255;
+}
+
 av1c_encoder *av1c_create(const av1c_config *cfg) {
-    if (!cfg || cfg->width < 16 || cfg->height < 16 || cfg->qindex < 1 || cfg->qindex > 255) return NULL;
+    if (!cfg || cfg->width < 16 || cfg->height < 16 || cfg->qindex < 1 || cfg->qindex > 255 || cfg->bitrate < 0) return NULL;
     av1c_encoder *e = calloc(1, sizeof *e);
     if (!e) return NULL;
     e->cfg = *cfg; e->be = &backend_cpu;
@@ -49,7 +75,7 @@ av1c_encoder *av1c_create(const av1c_config *cfg) {
     if (!e->me_mvx || !e->me_mvy || !e->me_sad) { av1c_destroy(e); return NULL; }
     if (e->cfg.me_range <= 0) e->cfg.me_range = 16;
     if (e->cfg.me_range > 127) e->cfg.me_range = 127;
-    e->adapt = 1;
+    e->adapt = 1; e->rc_q = cfg->qindex;
     if (!e->ctx) { av1c_destroy(e); return NULL; }
     return e;
 }
@@ -66,7 +92,8 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
     if (!e || !f || !f->plane[0]) return AV1C_ERR_PARAM;
     double t0 = now_ms(), me_ms = 0;
     int is_key = !e->have_ref || (e->cfg.keyint > 0 && e->frame_count % e->cfg.keyint == 0);
-    tile_job j = { .width = e->cfg.width, .height = e->cfg.height, .qindex = e->cfg.qindex, .adapt = e->adapt,
+    const int fq = rc_pick_q(e, is_key);
+    tile_job j = { .width = e->cfg.width, .height = e->cfg.height, .qindex = fq, .adapt = e->adapt,
                    .is_inter = !is_key, .debug_random_mv = e->cfg.debug_random_mv, .seed = (uint32_t)e->frame_count + 1 };
     for (int p = 0; p < 3; p++) {
         j.src[p] = f->plane[p]; j.src_stride[p] = f->stride[p];
@@ -84,13 +111,14 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
     uint8_t *tile; size_t tsz;
     int r = tile_encode(&j, &tile, &tsz); if (r) return r;
     uint8_t *frame; size_t fsz;
-    r = obu_write_frame(e->cfg.width, e->cfg.height, e->cfg.qindex, !e->adapt, is_key, tile, tsz, &frame, &fsz);
+    r = obu_write_frame(e->cfg.width, e->cfg.height, fq, !e->adapt, is_key, tile, tsz, &frame, &fsz);
     free(tile); if (r) return AV1C_ERR_ALLOC;
     uint8_t *pkt = malloc(fsz + 64); if (!pkt) { free(frame); return AV1C_ERR_ALLOC; }
     size_t n = (size_t)obu_write_td(pkt);
     if (is_key) n += (size_t)obu_write_seq(e->cfg.width, e->cfg.height, pkt + n);
     memcpy(pkt + n, frame, fsz); n += fsz; free(frame);
     free(e->pkt); e->pkt = pkt; e->pkt_size = n; e->frame_count++;
+    rc_update(e, is_key, 8.0 * (double)n);
     for (int p = 0; p < 3; p++)        /* this reconstruction becomes LAST for the next frame */
         memcpy(e->ref[p], e->recon[p], (size_t)e->recon_stride[p] * ((e->mi_rows * 4) >> (p > 0)));
     e->have_ref = 1;
@@ -104,7 +132,7 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
             ps[p] = se == 0 ? 99.0 : 10.0 * log10(255.0 * 255.0 * pw * ph / se);
         }
         out->psnr_y = ps[0]; out->psnr_u = ps[1]; out->psnr_v = ps[2];
-        out->nonzero_coeffs = j.nonzero; out->backend = e->be->name; out->bytes = n; out->is_key = is_key; out->me_ms = me_ms; out->enc_ms = now_ms() - t0;
+        out->nonzero_coeffs = j.nonzero; out->backend = e->be->name; out->bytes = n; out->is_key = is_key; out->qindex = fq; out->me_ms = me_ms; out->enc_ms = now_ms() - t0;
         out->inter_blocks = j.inter_blocks; out->skip_blocks = j.skip_blocks; out->newmv_blocks = j.newmv_blocks;
         out->nearest_blocks = j.nearest_blocks; out->zero_blocks = j.zero_blocks; out->large_blocks = j.large_blocks;
     }
