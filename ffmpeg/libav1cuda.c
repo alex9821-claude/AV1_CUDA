@@ -36,6 +36,7 @@ typedef struct Av1CudaContext {
     int qp;           /* AV1 base_q_idx, 1..255 */
     int me_range;     /* motion search range in pixels */
     int use_cuda;     /* request the CUDA backend (falls back to the CPU) */
+    int deblock;      /* deblocking filter */
 } Av1CudaContext;
 
 static av_cold int av1cuda_init(AVCodecContext *avctx)
@@ -55,6 +56,7 @@ static av_cold int av1cuda_init(AVCodecContext *avctx)
     cfg.fps_den  = fr.den > 0 ? fr.den : 1;
     cfg.qindex   = s->qp;
     cfg.use_cuda = s->use_cuda;
+    cfg.disable_deblock = !s->deblock;
     /* FFmpeg convention: gop_size 0 = intra only, <0 = unlimited. av1cuda: keyint 1 = intra only, 0 = unlimited. */
     cfg.keyint   = avctx->gop_size < 0 ? 0 : avctx->gop_size == 0 ? 1 : avctx->gop_size;
     cfg.me_range = s->me_range;
@@ -135,6 +137,13 @@ static const AVOption options[] = {
     { "qp",       "Base quantizer index (1-255, lower is better quality); starting point when -b:v is set", OFFSET(qp),       AV_OPT_TYPE_INT,  { .i64 = 100 }, 1, 255, VE },
     { "me-range", "Motion search range in pixels",                         OFFSET(me_range), AV_OPT_TYPE_INT,  { .i64 = 16  }, 1, 127, VE },
     { "cuda",     "Use the CUDA backend for motion search if available",   OFFSET(use_cuda), AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
+    { "deblock",  "Enable the deblocking filter",                          OFFSET(deblock),  AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
+    { NULL },
+};
+
+/* FFmpeg's generic default bit_rate is 200 kb/s: without this every encode would silently use rate control. */
+static const FFCodecDefault av1cuda_defaults[] = {
+    { "b", "0" },
     { NULL },
 };
 
@@ -152,6 +161,7 @@ const FFCodec ff_libav1cuda_encoder = {
     .p.id           = AV_CODEC_ID_AV1,
     .p.capabilities = AV_CODEC_CAP_DR1,
     .priv_data_size = sizeof(Av1CudaContext),
+    .defaults       = av1cuda_defaults,
     .p.priv_class   = &class,
     .init           = av1cuda_init,
     FF_CODEC_ENCODE_CB(av1cuda_encode),

@@ -63,4 +63,7 @@ sys.exit(0 if worst == 0 and n == 6 else 1)
 PY
   done
 else echo "decode checks skipped (pip install av numpy)"; fi
+# regression: FFmpeg's default bit_rate (200k) must NOT switch on rate control; an explicit -b:v must
+$FF -hide_banner -loglevel error -y -i "$work/clip.y4m" -c:v libav1cuda -qp 80 -g -1 -cuda 0 -b:v 100k -an "$work/rc.ivf"
+if cmp -s "$work/rc.ivf" "$work/ff.ivf"; then echo "FAIL: -b:v had no effect"; exit 1; else echo "explicit -b:v engages rate control, default does not"; fi
 echo "RESULT: FFmpeg integration OK"
