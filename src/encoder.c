@@ -2,6 +2,7 @@
 #include "kernels.h"
 #include "obu.h"
 #include "tile.h"
+#include "deblock.h"
 #include <math.h>
 #include <time.h>
 #include <stdlib.h>
@@ -21,6 +22,28 @@ struct av1c_encoder {
     int16_t *me_mvx, *me_mvy; uint32_t *me_sad; int me_bw, me_bh;
     double rc_q, kf_bits, total_budget, total_spent;   /* rate control state */
 };
+
+/* ---- deblocking: per-plane level search against the source, applied in place to the reconstruction ---- */
+static double plane_sse(const uint8_t *a, int as, const uint8_t *b, int bs, int w, int h) {
+    double se = 0;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { double d = (double)a[(size_t)y * as + x] - b[(size_t)y * bs + x]; se += d * d; }
+    return se;
+}
+static int deblock_search(av1c_encoder *e, const DbInfo *info, int p, const uint8_t *src, int src_stride) {
+    const int s = p > 0, w = s ? (e->cfg.width + 1) >> 1 : e->cfg.width, h = s ? (e->cfg.height + 1) >> 1 : e->cfg.height;
+    const int stride = e->recon_stride[p], rows = (e->mi_rows * 4) >> s;
+    uint8_t *tmp = malloc((size_t)stride * rows); if (!tmp) return 0;
+    static const int coarse[] = { 0, 4, 8, 12, 16, 24, 32, 48 };
+    int best = 0; double best_sse = 1e300;
+#define EVAL(L) do { memcpy(tmp, e->recon[p], (size_t)stride * rows); if (L) deblock_plane(tmp, stride, p, info, L, L); \
+        double v_ = plane_sse(tmp, stride, src, src_stride, w, h); if (v_ < best_sse) { best_sse = v_; best = (L); } } while (0)
+    for (size_t i = 0; i < sizeof coarse / sizeof *coarse; i++) EVAL(coarse[i]);
+    for (int step = 2; step >= 1; step--) { int c = best; if (c - step >= 0) EVAL(c - step); if (c + step <= 63) EVAL(c + step); }
+#undef EVAL
+    free(tmp);
+    if (best) deblock_plane(e->recon[p], stride, p, info, best, best);
+    return best;
+}
 
 /* ---- rate control (average bitrate) ----
  * Inter frames steer the quantizer: dq = 20 * log2(bits / target). The inter-frame target is the GOP budget minus
@@ -110,8 +133,16 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
     }
     uint8_t *tile; size_t tsz;
     int r = tile_encode(&j, &tile, &tsz); if (r) return r;
+    int lf[4] = { 0, 0, 0, 0 };
+    if (!e->cfg.disable_deblock && j.out_mi) {
+        const size_t n = (size_t)e->mi_rows * e->mi_cols;
+        DbInfo info = { e->mi_rows, e->mi_cols, e->cfg.width, e->cfg.height, j.out_mi, j.out_mi + n, j.out_mi + 2 * n, j.out_mi + 3 * n };
+        lf[0] = lf[1] = deblock_search(e, &info, 0, f->plane[0], f->stride[0]);
+        if (lf[0]) { lf[2] = deblock_search(e, &info, 1, f->plane[1], f->stride[1]); lf[3] = deblock_search(e, &info, 2, f->plane[2], f->stride[2]); }
+    }
+    free(j.out_mi); j.out_mi = NULL;
     uint8_t *frame; size_t fsz;
-    r = obu_write_frame(e->cfg.width, e->cfg.height, fq, !e->adapt, is_key, tile, tsz, &frame, &fsz);
+    r = obu_write_frame(e->cfg.width, e->cfg.height, fq, !e->adapt, is_key, lf, tile, tsz, &frame, &fsz);
     free(tile); if (r) return AV1C_ERR_ALLOC;
     uint8_t *pkt = malloc(fsz + 64); if (!pkt) { free(frame); return AV1C_ERR_ALLOC; }
     size_t n = (size_t)obu_write_td(pkt);
@@ -132,7 +163,7 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
             ps[p] = se == 0 ? 99.0 : 10.0 * log10(255.0 * 255.0 * pw * ph / se);
         }
         out->psnr_y = ps[0]; out->psnr_u = ps[1]; out->psnr_v = ps[2];
-        out->nonzero_coeffs = j.nonzero; out->backend = e->be->name; out->bytes = n; out->is_key = is_key; out->qindex = fq; out->me_ms = me_ms; out->enc_ms = now_ms() - t0;
+        out->nonzero_coeffs = j.nonzero; out->backend = e->be->name; out->bytes = n; out->is_key = is_key; out->qindex = fq; for (int i = 0; i < 4; i++) out->lf_level[i] = lf[i]; out->me_ms = me_ms; out->enc_ms = now_ms() - t0;
         out->inter_blocks = j.inter_blocks; out->skip_blocks = j.skip_blocks; out->newmv_blocks = j.newmv_blocks;
         out->nearest_blocks = j.nearest_blocks; out->zero_blocks = j.zero_blocks; out->large_blocks = j.large_blocks;
     }

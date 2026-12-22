@@ -83,7 +83,7 @@ static int tile_log2(int blk, int target) { int k = 0; while ((blk << k) < targe
 
 /* Uncompressed header for our fixed tool set (spec 5.9): key frame, shown, 64x64 SBs,
  * single tile, no segmentation/delta-q/loop-filter/cdef/restoration, TX_MODE_LARGEST. */
-int obu_write_frame(int width, int height, int base_q_idx, int disable_cdf_update, int is_key,
+int obu_write_frame(int width, int height, int base_q_idx, int disable_cdf_update, int is_key, const int lf[4],
                     const uint8_t *tile, size_t tile_size, uint8_t **out, size_t *size) {
     bitwriter w; if (bw_init(&w, 64)) return -1;
     int mi_cols = 2 * ((width + 7) >> 3), mi_rows = 2 * ((height + 7) >> 3);
@@ -125,8 +125,10 @@ int obu_write_frame(int width, int height, int base_q_idx, int disable_cdf_updat
     bw_put(&w, 0, 1);                 /* using_qmatrix */
     bw_put(&w, 0, 1);                 /* segmentation_enabled */
     if (base_q_idx > 0) bw_put(&w, 0, 1);   /* delta_q_present */
-    /* loop_filter_params (levels 0: deblocking not applied yet) */
-    bw_put(&w, 0, 6); bw_put(&w, 0, 6); bw_put(&w, 0, 3); bw_put(&w, 0, 1);
+    /* loop_filter_params: luma vertical/horizontal levels, chroma levels only if luma is filtered, sharpness 0, no deltas */
+    bw_put(&w, lf[0], 6); bw_put(&w, lf[1], 6);
+    if (lf[0] || lf[1]) { bw_put(&w, lf[2], 6); bw_put(&w, lf[3], 6); }
+    bw_put(&w, 0, 3); bw_put(&w, 0, 1);
     bw_put(&w, 0, 1);                 /* tx_mode_select = 0 -> TX_MODE_LARGEST */
     if (!is_key) bw_put(&w, 0, 1);    /* reference_select = 0: single reference only */
     bw_put(&w, 0, 1);                 /* reduced_tx_set */

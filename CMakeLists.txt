@@ -14,7 +14,7 @@ option(AV1C_BUILD_TESTS "Build unit tests and register the dav1d stress test" ON
 option(AV1C_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
 
 set(AV1C_SRCS src/encoder.c src/bitwriter.c src/obu.c src/kernels_ref.c src/rangecoder.c
-              src/tile.c src/invtx.c src/mc.c)
+              src/tile.c src/invtx.c src/mc.c src/deblock.c)
 
 if(AV1C_WITH_CUDA)
   include(CheckLanguage)

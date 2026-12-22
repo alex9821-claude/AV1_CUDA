@@ -12,4 +12,7 @@ authors, under the same license:
   src/tile.c (MV stack)  the reference-MV candidate search, ported from adaptive_mv_pred.c
   src/tile.c (coeffs)    coefficient syntax and contexts, following entropy_coding.c / coefficients.c
 
+  src/deblock.c          filter kernels and mask tests follow the spec as written out in rav1e (src/deblock.rs), BSD-2-Clause +
+                         AOM Patent License 1.0 (https://github.com/xiph/rav1e)
+
 The AV1 bitstream specification is the normative reference for everything else.

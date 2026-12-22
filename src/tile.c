@@ -755,6 +755,11 @@ int tile_encode(tile_job *j, uint8_t **out, size_t *size) {
     t->ec.adapt = j->adapt; j->nonzero = 0; j->inter_blocks = j->skip_blocks = j->newmv_blocks = j->nearest_blocks = j->zero_blocks = j->large_blocks = 0;
     for (int sr = 0; sr < t->mi_rows; sr += 16)
         for (int sc = 0; sc < t->mi_cols; sc += 16) decode_partition(t, sr, sc, 16);
+    j->out_mi = malloc(n * 4);
+    if (j->out_mi) {
+        memcpy(j->out_mi, t->wlog2, n); memcpy(j->out_mi + n, t->hlog2, n); memcpy(j->out_mi + 2 * n, t->skip, n);
+        for (size_t i = 0; i < n; i++) j->out_mi[3 * n + i] = t->mvi[i].inter;
+    }
     *out = ec_finish(&t->ec, size);
     int err = *out ? 0 : AV1C_ERR_ALLOC;
     for (int p = 0; p < 3; p++) { free(t->above_lvl[p]); free(t->above_dc[p]); free(t->left_lvl[p]); free(t->left_dc[p]); }

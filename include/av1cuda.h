@@ -24,6 +24,7 @@ typedef struct av1c_config {
     int debug_random_mv;        /* test mode: random MVs to exercise inter syntax; hurts quality */
     int bitrate;                /* target bits per second; 0 = constant quantizer (qindex). With a target, qindex is
                                    only the starting point and the quantizer is adapted frame by frame. */
+    int disable_deblock;        /* 1 = turn the deblocking filter off (default 0: on, levels chosen per frame) */
 } av1c_config;
 
 typedef struct av1c_frame {     /* 8-bit 4:2:0 planar */
@@ -38,6 +39,7 @@ typedef struct av1c_stats {
     size_t bytes;               /* size of the packet produced for this frame */
     int is_key;
     int qindex;                 /* quantizer index used for this frame */
+    int lf_level[4];            /* deblocking levels: luma vertical, luma horizontal, U, V */
     uint64_t inter_blocks, skip_blocks, newmv_blocks, nearest_blocks, zero_blocks, large_blocks;
     double me_ms, enc_ms;       /* wall time: motion search only / whole av1c_encode_frame */
     const char *backend;        /* "cpu" or "cuda" */

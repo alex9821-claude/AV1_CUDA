@@ -6,12 +6,12 @@ import ctypes as C, os, numpy as np
 _lib = C.CDLL(os.environ.get("AV1CUDA_LIB", "libav1cuda.so"))
 
 class _Cfg(C.Structure):
-    _fields_ = [(n, C.c_int) for n in ("width", "height", "fps_num", "fps_den", "qindex", "use_cuda", "keyint", "me_range", "debug_random_mv", "bitrate")]
+    _fields_ = [(n, C.c_int) for n in ("width", "height", "fps_num", "fps_den", "qindex", "use_cuda", "keyint", "me_range", "debug_random_mv", "bitrate", "disable_deblock")]
 class _Frame(C.Structure):
     _fields_ = [("plane", C.c_void_p * 3), ("stride", C.c_int * 3)]
 class _Stats(C.Structure):          # must mirror av1c_stats in include/av1cuda.h field for field
     _fields_ = [("psnr_y", C.c_double), ("psnr_u", C.c_double), ("psnr_v", C.c_double), ("nonzero_coeffs", C.c_uint64),
-                ("bytes", C.c_size_t), ("is_key", C.c_int), ("qindex", C.c_int),
+                ("bytes", C.c_size_t), ("is_key", C.c_int), ("qindex", C.c_int), ("lf_level", C.c_int * 4),
                 ("inter_blocks", C.c_uint64), ("skip_blocks", C.c_uint64), ("newmv_blocks", C.c_uint64),
                 ("nearest_blocks", C.c_uint64), ("zero_blocks", C.c_uint64), ("large_blocks", C.c_uint64),
                 ("me_ms", C.c_double), ("enc_ms", C.c_double),
@@ -29,8 +29,8 @@ _lib.av1c_receive_packet.argtypes = [C.c_void_p, C.POINTER(C.c_void_p), C.POINTE
 _lib.av1c_free.argtypes = [C.c_void_p]
 
 class Encoder:
-    def __init__(self, width, height, qindex=100, fps=(30, 1), cuda=True, keyint=0, me_range=16, bitrate=0):
-        self._h = _lib.av1c_create(C.byref(_Cfg(width, height, fps[0], fps[1], qindex, int(cuda), keyint, me_range, 0, bitrate)))
+    def __init__(self, width, height, qindex=100, fps=(30, 1), cuda=True, keyint=0, me_range=16, bitrate=0, deblock=True):
+        self._h = _lib.av1c_create(C.byref(_Cfg(width, height, fps[0], fps[1], qindex, int(cuda), keyint, me_range, 0, bitrate, int(not deblock))))
         if not self._h: raise RuntimeError("encoder init failed")
         self.w, self.h = width, height
 

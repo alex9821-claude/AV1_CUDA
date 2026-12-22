@@ -9,6 +9,7 @@ typedef struct {
     uint8_t *recon[3];              /* padded planes: (mi_cols*4 x mi_rows*4), chroma half */
     int recon_stride[3];
     uint64_t nonzero;               /* out: nonzero quantized luma coefficients */
+    uint8_t *out_mi;                /* out (malloc'd): 4 planes of mi_rows*mi_cols bytes: wlog2, hlog2, skip, inter (caller frees) */
     /* inter frames (single reference LAST) */
     int is_inter;
     const uint8_t *ref[3]; int ref_stride[3];       /* previous reconstruction, padded planes */
