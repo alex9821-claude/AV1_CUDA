@@ -595,10 +595,15 @@ static void code_block_inter(T *t, int r, int c) {
         classify_mv(&st, mvr, mvc, &mode, &ref_idx);
         if (mode == M_NEW && st.n) ref_idx = (int)(rnd(t) % (uint32_t)(st.n < 3 ? st.n : 3));   /* any predictor is legal */
     } else {
-        int cr[8], cc[8], nc = 0;                   /* candidates: zero, stack entries, full-pel motion search */
+        int cr[10], cc[10], nc = 0;                 /* candidates: zero, stack entries, full-pel motion search */
         cr[nc] = 0; cc[nc++] = 0;
         for (int k = 0; k < nlim; k++) { cr[nc] = st.s[k].r; cc[nc++] = st.s[k].c; }
-        if (j->me_mvx) { int bi = (r >> 2) * j->me_bw + (c >> 2); cr[nc] = j->me_mvy[bi] * 8; cc[nc++] = j->me_mvx[bi] * 8; }
+        if (j->me_mvx[0]) {                         /* open-loop motion: this 8x8 and its 16x16 parent */
+            for (int lv = 0; lv < 2; lv++) {
+                int bn4 = 2 << lv, bi = (r / bn4) * j->me_gw[lv] + (c / bn4);
+                cr[nc] = j->me_mvy[lv][bi] * 8; cc[nc++] = j->me_mvx[lv][bi] * 8;
+            }
+        }
         const int lam = t->acq / 8 + 1;
         int best = 1 << 30;
         uint8_t p8[64];
@@ -675,7 +680,11 @@ static LargeDec decide_large(T *t, int r, int c, int n4) {
     int cr[3], cc[3], nc = 0;
     cr[nc] = 0; cc[nc++] = 0;
     if (d.st.n) { cr[nc] = d.st.s[0].r; cc[nc++] = d.st.s[0].c; }
-    if (j->me_mvx) { int bi = (r >> 2) * j->me_bw + (c >> 2); cr[nc] = j->me_mvy[bi] * 8; cc[nc++] = j->me_mvx[bi] * 8; }
+    if (j->me_mvx[0]) {                                         /* open-loop motion measured at this block size */
+        int lv = 0; while ((2 << lv) < n4) lv++;                /* n4 4/8/16 -> level 1/2/3 */
+        int bi = (r / n4) * j->me_gw[lv] + (c / n4);
+        cr[nc] = j->me_mvy[lv][bi] * 8; cc[nc++] = j->me_mvx[lv][bi] * 8;
+    }
     for (int k = 0; k < nc; k++) {
         predict_inter(t, x, y, size, size, cr[k], cc[k]);
         int zero = 1;

@@ -1,18 +1,37 @@
-/* Checks CPU reference sanity; when built with CUDA, also diffs CUDA vs CPU. */
+/* Kernel tests: CPU reference sanity and brute-force checks; with CUDA built, CUDA vs CPU must be identical. */
 #include "../src/kernels.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int run(const kernel_backend *be, const uint8_t *img, int w, int h, float qs,
-               uint8_t *rec, uint64_t *nz) {
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+static int run(const kernel_backend *be, const uint8_t *img, int w, int h, float qs, uint8_t *rec, uint64_t *nz) {
     void *c = be->create(w, h); if (!c) return -1;
     int r = be->fdct_quant_recon(c, img, w, qs, rec, nz); be->destroy(c); return r;
 }
 static double psnr(const uint8_t *a, const uint8_t *b, int n) {
     double se = 0; for (int i = 0; i < n; i++) { double d = (double)a[i] - b[i]; se += d * d; }
     return se == 0 ? 99 : 10 * log10(255.0 * 255.0 * n / se);
+}
+/* direct SAD of the size x size block at (bx*size, by*size) displaced by (dx,dy), edge-replicated, existing 8x8 units only */
+static uint32_t brute_sad(const uint8_t *cur, const uint8_t *ref, int w, int h, int size, int bx, int by, int dx, int dy) {
+    uint32_t s = 0;
+    for (int y8 = by * size; y8 < (by + 1) * size && y8 < ((h + 7) / 8) * 8; y8 += 8) {
+        if (y8 >= h) break;
+        for (int x8 = bx * size; x8 < (bx + 1) * size; x8 += 8) {
+            if (x8 >= w) break;
+            for (int y = y8; y < y8 + 8; y++) for (int x = x8; x < x8 + 8; x++)
+                s += (uint32_t)abs((int)cur[clampi(y, 0, h - 1) * w + clampi(x, 0, w - 1)] - (int)ref[clampi(y + dy, 0, h - 1) * w + clampi(x + dx, 0, w - 1)]);
+        }
+    }
+    return s;
+}
+static int same_out(const me_hier_out *a, const me_hier_out *b) {
+    int bad = 0;
+    for (int l = 0; l < 4; l++) for (int i = 0; i < a->gw[l] * a->gh[l]; i++)
+        bad += a->mvx[l][i] != b->mvx[l][i] || a->mvy[l][i] != b->mvy[l][i] || a->sad[l][i] != b->sad[l][i];
+    return bad;
 }
 
 int main(void) {
@@ -32,56 +51,70 @@ int main(void) {
     }
     run(&backend_cpu, img, w, h, 0.05f, rec, &nz);
     if (psnr(img, rec, w * h) < 45) { printf("FAIL: near-lossless roundtrip too lossy\n"); fails++; }
-#ifdef AV1C_HAVE_CUDA
-    uint8_t *rc = malloc(w * h); uint64_t nzc;
-    run(&backend_cpu, img, w, h, 8.f, rec, &nz);
-    if (run(&backend_cuda, img, w, h, 8.f, rc, &nzc)) { printf("FAIL: cuda run\n"); fails++; }
-    else {
-        int diff = 0; for (int i = 0; i < w * h; i++) diff += abs(rec[i] - rc[i]) > 1;
-        printf("cuda vs cpu: %d px differ by >1, nz %llu vs %llu\n", diff, (unsigned long long)nzc, (unsigned long long)nz);
-        if (diff) fails++;
+    free(img); free(rec);
+
+    /* ---- hierarchical motion search: reference picture R, current picture C(x,y) = R(x+3, y-2) + sparse noise ---- */
+    int W = 200, H = 136;
+    uint8_t *R = malloc(W * H), *C = malloc(W * H);
+    for (int i = 0; i < W * H; i++) R[i] = (uint8_t)(rand() & 255);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        C[y * W + x] = (uint8_t)(R[clampi(y - 2, 0, H - 1) * W + clampi(x + 3, 0, W - 1)] ^ (rand() % 7 == 0));
+    /* C(x,y) = R(x+3,y-2) means cur(x,y) ~ ref(x+dx,y+dy) with (dx,dy) = (3,-2) */
+    me_hier_out cpu, gpu; memset(&gpu, 0, sizeof gpu);
+    if (me_out_alloc(&cpu, W, H)) return 1;
+    void *cc = backend_cpu.create(W, H);
+    backend_cpu.me_push(cc, R, W); backend_cpu.me_push(cc, C, W);
+    if (backend_cpu.me_run(cc, 6, &cpu)) { printf("FAIL: cpu me_run\n"); return 1; }
+    for (int l = 0; l < 4; l++) {                       /* interior blocks must find (3,-2); every SAD must equal brute force */
+        int sz = 8 << l, ok = 0, tot = 0, sad_bad = 0;
+        for (int by = 0; by < cpu.gh[l]; by++) for (int bx = 0; bx < cpu.gw[l]; bx++) {
+            int i = by * cpu.gw[l] + bx;
+            sad_bad += brute_sad(C, R, W, H, sz, bx, by, cpu.mvx[l][i], cpu.mvy[l][i]) != cpu.sad[l][i];
+            if (bx * sz >= 16 && by * sz >= 16 && (bx + 1) * sz + 16 <= W && (by + 1) * sz + 16 <= H) { tot++; ok += cpu.mvx[l][i] == 3 && cpu.mvy[l][i] == -2; }
+        }
+        printf("cpu me level %d (%2dx%-2d): %d/%d interior blocks found (3,-2), %d SAD mismatches vs brute force\n", l, sz, sz, ok, tot, sad_bad);
+        if (ok != tot || sad_bad) fails++;
     }
-#endif
-    /* ME: shift an image by (3,-2); search should recover that vector away from borders. */
-    uint8_t *ref = malloc(w * h);
-    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-        int sx = x + 3 < w ? x + 3 : w - 1, sy = y - 2 >= 0 ? y - 2 : 0;
-        ref[y * w + x] = img[sy * w + sx]; }
-    int bw = (w + 15) / 16, bh = (h + 15) / 16; int16_t mx[64], my[64]; uint32_t sad[64];
-    void *c = backend_cpu.create(w, h);
-    backend_cpu.me_sad16(c, img, w, ref, w, 6, mx, my, sad); backend_cpu.destroy(c);
-    int ok = 0, tot = 0;
-    for (int by = 1; by < bh - 1; by++) for (int bx = 1; bx < bw - 1; bx++) { tot++; ok += mx[by * bw + bx] == 3 && my[by * bw + bx] == -2 ? 0 : 0; }
-    /* cur(x,y)=img; ref(x,y)=img(x+3,y-2) -> cur(x,y)=ref(x-3,y+2) -> mv=(-3,+2) */
-    ok = 0; for (int by = 1; by < bh - 1; by++) for (int bx = 1; bx < bw - 1; bx++) ok += mx[by * bw + bx] == -3 && my[by * bw + bx] == 2;
-    printf("me: %d/%d interior blocks recovered mv (-3,+2)\n", ok, tot);
-    if (ok != tot) fails++;
+    for (int l = 1; l < 4; l++)                         /* a larger block's best SAD cannot beat the sum of its children's best SADs */
+        for (int by = 0; by < cpu.gh[l]; by++) for (int bx = 0; bx < cpu.gw[l]; bx++) {
+            uint32_t kids = 0;
+            for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) {
+                int cy = by * 2 + i, cx = bx * 2 + j;
+                if (cy < cpu.gh[l - 1] && cx < cpu.gw[l - 1]) kids += cpu.sad[l - 1][cy * cpu.gw[l - 1] + cx];
+            }
+            if (cpu.sad[l][by * cpu.gw[l] + bx] < kids) { printf("FAIL: level %d SAD below sum of children\n", l); fails++; by = cpu.gh[l]; break; }
+        }
 #ifdef AV1C_HAVE_CUDA
-    {   /* CUDA motion search must match the CPU reference exactly (same SAD, same tie-breaks) */
-        int W = 200, H = 136; uint8_t *a = malloc(W * H), *b = malloc(W * H);
-        for (int i = 0; i < W * H; i++) { a[i] = (uint8_t)(rand() & 255); }
-        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
-            b[y * W + x] = (x > 5 && y > 4) ? a[(y - 4) * W + (x - 5)] ^ (rand() % 3 == 0) : (uint8_t)(rand() & 255);
-        int nb = ((W + 15) / 16) * ((H + 15) / 16);
-        int16_t *cx = malloc(nb * 2), *cy = malloc(nb * 2), *gx = malloc(nb * 2), *gy = malloc(nb * 2);
-        uint32_t *cs = malloc(nb * 4), *gs = malloc(nb * 4);
-        void *cc = backend_cpu.create(W, H), *gc = backend_cuda.create(W, H);
+    {   /* CUDA must match the CPU reference exactly (same SADs, same tie-breaks) at every level and several ranges */
+        uint8_t *a = malloc(W * H);
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) a[y * W + x] = (uint8_t)((x / 16 + y / 16) % 3 == 0 ? 100 : 100 + (rand() % 2));   /* many ties */
+        if (me_out_alloc(&gpu, W, H)) return 1;
+        void *gc = backend_cuda.create(W, H);
         if (!gc) { printf("FAIL: cuda context creation\n"); fails++; }
         else {
-            for (int range = 4; range <= 32; range *= 2) {
-                backend_cpu.me_sad16(cc, a, W, b, W, range, cx, cy, cs);
-                int r = backend_cuda.me_sad16(gc, a, W, b, W, range, gx, gy, gs), bad = r != 0;
-                for (int i = 0; i < nb && !r; i++) bad += cx[i] != gx[i] || cy[i] != gy[i] || cs[i] != gs[i];
-                printf("cuda me range %2d: %s\n", range, bad ? "MISMATCH" : "identical to cpu");
-                if (bad) fails++;
+            for (int pass = 0; pass < 2; pass++) {
+                const uint8_t *p0 = pass ? a : R, *p1 = pass ? R : C;
+                backend_cpu.me_push(cc, p0, W); backend_cpu.me_push(cc, p1, W);
+                backend_cuda.me_push(gc, p0, W); backend_cuda.me_push(gc, p1, W);
+                for (int range = 4; range <= 32; range *= 2) {
+                    backend_cpu.me_run(cc, range, &cpu);
+                    int r = backend_cuda.me_run(gc, range, &gpu), bad = r != 0 ? 1 : same_out(&cpu, &gpu);
+                    printf("cuda me (%s picture) range %2d: %s\n", pass ? "tie-heavy" : "natural", range, bad ? "MISMATCH" : "identical to cpu");
+                    if (bad) fails++;
+                }
             }
             backend_cuda.destroy(gc);
         }
-        backend_cpu.destroy(cc);
-        free(a); free(b); free(cx); free(cy); free(gx); free(gy); free(cs); free(gs);
+        free(a); me_out_free(&gpu);
+        uint8_t *img2 = malloc(w * h), *rc = malloc(w * h), *rg = malloc(w * h); uint64_t nzc, nzg;
+        for (int i = 0; i < w * h; i++) img2[i] = (uint8_t)(rand() & 255);
+        run(&backend_cpu, img2, w, h, 8.f, rc, &nzc);
+        if (run(&backend_cuda, img2, w, h, 8.f, rg, &nzg)) { printf("FAIL: cuda fdct run\n"); fails++; }
+        else { int d = 0; for (int i = 0; i < w * h; i++) d += abs(rc[i] - rg[i]) > 1; printf("cuda dct vs cpu: %d px differ by >1\n", d); if (d) fails++; }
+        free(img2); free(rc); free(rg);
     }
 #endif
-    free(img); free(rec); free(ref);
+    backend_cpu.destroy(cc); me_out_free(&cpu); free(R); free(C);
     printf(fails ? "FAILED\n" : "all passed\n");
     return fails;
 }

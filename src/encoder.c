@@ -19,7 +19,7 @@ struct av1c_encoder {
     int recon_stride[3];
     uint8_t *pkt; size_t pkt_size;     /* pending packet */
     uint8_t *ref[3]; int have_ref;     /* previous reconstruction (LAST), padded like recon */
-    int16_t *me_mvx, *me_mvy; uint32_t *me_sad; int me_bw, me_bh;
+    me_hier_out me;                    /* open-loop motion results (see kernels.h) */
     double rc_q, kf_bits, total_budget, total_spent;   /* rate control state */
 };
 
@@ -92,10 +92,7 @@ av1c_encoder *av1c_create(const av1c_config *cfg) {
         e->ref[p] = calloc((size_t)e->recon_stride[p] * ((e->mi_rows * 4) >> (p > 0)), 1);
         if (!e->ref[p]) { av1c_destroy(e); return NULL; }
     }
-    e->me_bw = (cfg->width + 15) / 16; e->me_bh = (cfg->height + 15) / 16;
-    e->me_mvx = calloc((size_t)e->me_bw * e->me_bh, 2); e->me_mvy = calloc((size_t)e->me_bw * e->me_bh, 2);
-    e->me_sad = calloc((size_t)e->me_bw * e->me_bh, 4);
-    if (!e->me_mvx || !e->me_mvy || !e->me_sad) { av1c_destroy(e); return NULL; }
+    if (me_out_alloc(&e->me, cfg->width, cfg->height)) { av1c_destroy(e); return NULL; }
     if (e->cfg.me_range <= 0) e->cfg.me_range = 16;
     if (e->cfg.me_range > 127) e->cfg.me_range = 127;
     e->adapt = 1; e->rc_q = cfg->qindex;
@@ -107,7 +104,7 @@ void av1c_destroy(av1c_encoder *e) {
     if (!e) return;
     if (e->ctx) e->be->destroy(e->ctx);
     for (int p = 0; p < 3; p++) { free(e->recon[p]); free(e->ref[p]); }
-    free(e->me_mvx); free(e->me_mvy); free(e->me_sad);
+    me_out_free(&e->me);
     free(e->pkt); free(e);
 }
 
@@ -123,13 +120,17 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
         j.recon[p] = e->recon[p]; j.recon_stride[p] = e->recon_stride[p];
         j.ref[p] = e->ref[p]; j.ref_stride[p] = e->recon_stride[p];
     }
-    if (!is_key) {      /* motion search on the backend (GPU when available): full-pel, 16x16 */
+    {   /* open-loop motion search on the backend (GPU when available): the source picture becomes the current frame,
+         * the previously pushed source the reference; both stay resident in the backend. */
         double tm = now_ms();
-        int r = e->be->me_sad16(e->ctx, f->plane[0], f->stride[0], e->ref[0], e->recon_stride[0], e->cfg.me_range,
-                                e->me_mvx, e->me_mvy, e->me_sad);
+        int r = e->be->me_push(e->ctx, f->plane[0], f->stride[0]);
         if (r) return r;
+        if (!is_key) {
+            r = e->be->me_run(e->ctx, e->cfg.me_range, &e->me);
+            if (r) return r;
+            for (int l = 0; l < 4; l++) { j.me_mvx[l] = e->me.mvx[l]; j.me_mvy[l] = e->me.mvy[l]; j.me_gw[l] = e->me.gw[l]; }
+        }
         me_ms = now_ms() - tm;
-        j.me_mvx = e->me_mvx; j.me_mvy = e->me_mvy; j.me_bw = e->me_bw;
     }
     uint8_t *tile; size_t tsz;
     int r = tile_encode(&j, &tile, &tsz); if (r) return r;

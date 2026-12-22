@@ -13,7 +13,7 @@ typedef struct {
     /* inter frames (single reference LAST) */
     int is_inter;
     const uint8_t *ref[3]; int ref_stride[3];       /* previous reconstruction, padded planes */
-    const int16_t *me_mvx, *me_mvy; int me_bw;      /* per-16x16 integer-pel motion from the backend (px) */
+    const int16_t *me_mvx[4], *me_mvy[4]; int me_gw[4];   /* open-loop full-pel motion per 8/16/32/64 block (px), NULL = none */
     int debug_random_mv; uint32_t seed;             /* test mode: pick MVs at random to exercise all syntax paths */
     uint64_t inter_blocks, skip_blocks, newmv_blocks, nearest_blocks, zero_blocks, large_blocks;   /* out: stats */
 } tile_job;
