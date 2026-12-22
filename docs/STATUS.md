@@ -23,6 +23,10 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 - NEARMV and NEWMV with DRL predictor selection (stack entries 0..3), MV classification/rate estimate, quarter-pel refinement
   (1/2 then 1/4 pel, 8 neighbours) around the best candidate: 21% smaller on sub-pixel motion at higher PSNR. Random-MV mode picks arbitrary
   stack entries/predictors so the DRL syntax is exercised.
+- ME v2 (open-loop, hierarchical): source-vs-source search through `me_push`/`me_run`; one pass yields best full-pel MV+SAD for every 8/16/32/64
+  block (per-candidate SAD aggregation). CPU reference checked against brute force at all levels; encoder uses the 8x8 and 16x16 vectors as candidates
+  for coded blocks and the matching level for 16/32/64 skip blocks. BD-rate vs the old closed-loop 16x16 search: busy clip -16%, static/smooth ~0%,
+  sub-pel +2%; CPU search 2x faster. Previous source stays resident in the backend (one upload per frame).
 - Motion search through the backend interface, CPU implementation. Real motion: 64% smaller than all-intra.
 - FFmpeg encoder `libav1cuda` (patch in ffmpeg/, scripts/test_ffmpeg.sh): packets byte-identical to the CLI, dav1d-exact decode of IVF/MP4/MKV,
   av1C extradata, -g semantics, odd sizes, scale filter in front. CPU backend only.
@@ -35,9 +39,11 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 - C API + CLI + Python wrapper (struct sizes checked at import via `av1c_abi_size`).
 
 ## WRITTEN BUT NEVER RUN (no GPU/nvcc in the dev sandbox)
-- `src/kernels.cu`: motion-search kernel (`k_me_sad16`, used when `use_cuda=1`) and an 8x8 DCT/quant kernel
+- `src/kernels.cu`: hierarchical ME (`k_pad`, `k_me_hier`, used when `use_cuda=1`; REWRITTEN since the last successful GPU run, so it needs a fresh
+  `scripts/gpu_selftest.sh`) and an 8x8 DCT/quant kernel
   (not on the encode path yet). The FFmpeg `-cuda 1` path is the same code. Only syntax-checked (as C++ against stub CUDA declarations). Procedure:
-  `scripts/gpu_selftest.sh` (see docs/GPU_TESTING.md). Search range must stay <= 127 (packed sort key).
+  `scripts/gpu_selftest.sh` (see docs/GPU_TESTING.md). Search range must stay <= 127 (packed sort key). First version is untuned: one thread per 8x8 block reading global memory directly;
+  next steps are shared-memory tiles, byte-packed SADs, an HME pyramid and multi-reference (see docs/REFERENCES.md).
 - Pascal-specific: nothing assumed beyond `__syncthreads`; profile occupancy/shared-memory use on a real GTX 10xx.
 
 ## NOT IMPLEMENTED YET (rough priority)

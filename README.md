@@ -20,7 +20,7 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 | Bitstream (sequence/frame headers, OBUs, range coder, CDF adaptation, IVF output) | verified vs dav1d |
 | Intra frames: luma DC/V/H/Paeth/Smooth(3) prediction chosen by SATD + true signalling cost, chroma DC, 8x8/4x4 transforms | verified |
 | Inter frames: single reference, 8x8 coded blocks plus 16/32/64 skip blocks, NEWMV/NEARESTMV/NEARMV/GLOBALMV, quarter-pel luma and 1/8-pel chroma MC, full-pel GPU/CPU search + CPU quarter-pel refinement, NEARMV/DRL | verified |
-| Motion search on the GPU (CUDA) | written, **not yet run on a GPU** (see [`docs/GPU_TESTING.md`](docs/GPU_TESTING.md)) |
+| Motion search on the GPU (CUDA), open-loop hierarchical 8/16/32/64 | first version verified on a GPU; the rewritten hierarchical kernel needs a fresh run of `scripts/gpu_selftest.sh` ([`docs/GPU_TESTING.md`](docs/GPU_TESTING.md)) |
 | FFmpeg encoder (`libav1cuda`, IVF/MP4/MKV) | verified on the CPU backend; CUDA path untested |
 | Deblocking filter (levels searched per plane/frame against the source) | verified; -19% to -25% bits at equal PSNR on smooth/static/sub-pel clips |
 | Average-bitrate rate control (`--bitrate`, `-b:v`) | verified: within ~2% on smooth/sub-pel/static content, ~10% worst reachable case |
@@ -159,7 +159,7 @@ src/obu.c             sequence / frame headers, OBU framing      src/bitwriter.c
 src/invtx.c           bit-exact integer inverse DCT (ported from SVT-AV1)
 src/deblock.c         deblocking filter (spec 7.14; kernels cross-checked against rav1e)
 src/mc.c              motion compensation (spec 7.11.3)
-src/kernels_ref.c     CPU reference kernels         src/kernels.cu  CUDA kernels (same interface)
+src/kernels_ref.c     CPU reference kernels (incl. hierarchical ME)   src/kernels.cu  CUDA kernels (same interface, must match exactly)
 src/*_tables.h        generated from SVT-AV1 by tools/gen_cdf_tables.py
 tools/av1cuda_cli.c   command-line tool             python/av1cuda.py  ctypes wrapper
 tests/                unit tests, dav1d stress test, clip generator

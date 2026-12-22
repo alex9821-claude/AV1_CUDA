@@ -39,7 +39,7 @@ A compact Rust encoder whose modules map one-to-one onto the spec, making it a g
 
 ## Backlog derived from the above (priority order)
 
-1. **ME v2 (in progress):** open-loop source-vs-source, 8/16/32/64 SAD hierarchy, device-resident reference. Then: HME pyramid and wider
+1. **ME v2 (done, GPU run pending):** open-loop source-vs-source, 8/16/32/64 SAD hierarchy, device-resident reference. Next: HME pyramid and wider
    search, `__vsadu4`/shared-memory tuning, multi-reference in one launch, multi-stream prefetch.
 2. **CDEF, then loop restoration**, with per-frame strength search; port the search to the GPU (data parallel).
 3. Coded blocks and transforms above 8x8; directional intra with edge filtering; intra blocks in inter frames.
