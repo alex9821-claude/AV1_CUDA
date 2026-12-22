@@ -26,6 +26,9 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 - Motion search through the backend interface, CPU implementation. Real motion: 64% smaller than all-intra.
 - FFmpeg encoder `libav1cuda` (patch in ffmpeg/, scripts/test_ffmpeg.sh): packets byte-identical to the CLI, dav1d-exact decode of IVF/MP4/MKV,
   av1C extradata, -g semantics, odd sizes, scale filter in front. CPU backend only.
+- Deblocking filter (4/6/8/14-tap, edge/size rules, chroma 6-tap): per-frame level search per plane against the source, applied in place before
+  the frame becomes a reference; luma-off disables chroma as the syntax requires. dav1d bit-exact incl. 64x64 blocks. BD-rate vs off: -19..-25% on
+  smooth/static/sub-pel clips, -2% on the busy edges clip (synthetic content). Each pass is data parallel (GPU port is a backlog item).
 - Rate control (average bitrate): per-frame quantizer from inter-frame bit feedback with GOP budgeting and a 30-frame drift repayment; key frames at
   q-6. Within ~2% of target on smooth/sub-pel/static clips at 150-1000 kbps (320x192), <=10% worst reachable case; unreachable targets (noise floor,
   q at its limit) saturate instead of oscillating. Decode stays bit-exact with the changing quantizer. Also via FFmpeg `-b:v`.
@@ -43,7 +46,7 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
    (then re-check the MV-stack "extra search", which is skipped today because every candidate is LAST).
 3. Inter tools: multiple references, bidirectional/compound, order hints,
    temporal MVs, OBMC/warped motion, switchable interp filters.
-4. In-loop filters: deblocking, CDEF, loop restoration (all disabled; frame header says so).
+4. In-loop filters: CDEF and loop restoration (disabled; the header says so). Deblocking is done.
 5. Full RDO (current decisions are SATD/SAD heuristics), lookahead and scene-cut, CRF and two-pass modes, VBV constraints; multi-tile and threading.
 6. GPU residency: keep source/recon frames on the device; GPU wavefront recon; move analysis (SATD, mode costs) to CUDA.
 7. CUDA-frame input to the FFmpeg encoder (AV_PIX_FMT_CUDA); Python: device-pointer input, 10-bit; upstreaming the FFmpeg patch.

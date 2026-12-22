@@ -11,6 +11,8 @@
    predict (intra DC or motion compensated) -> residual -> forward DCT (float) -> quantize -> **bit-exact integer
    inverse** -> reconstruct, and write all syntax elements through the range coder. Reconstruction feeds the next
    block's prediction, which is why this loop is sequential.
+3b. **Deblocking** (`deblock.c`): after the tile is coded, per-plane filter levels are searched against the source and the filter is applied
+   in place to the reconstruction. Intra prediction inside the frame used the unfiltered pixels; the filtered frame becomes the reference.
 4. **Packaging** (`obu.c`): temporal delimiter, sequence header on key frames, one OBU_FRAME with header + tile data.
 5. **Reference update**: the reconstruction is copied to the reference buffer.
 
