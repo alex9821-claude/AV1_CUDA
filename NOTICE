@@ -14,5 +14,6 @@ authors, under the same license:
 
   src/deblock.c          filter kernels and mask tests follow the spec as written out in rav1e (src/deblock.rs), BSD-2-Clause +
                          AOM Patent License 1.0 (https://github.com/xiph/rav1e)
+  src/cdef.c             direction search, taps and rounding follow the spec as written out in rav1e (src/cdef.rs), same license
 
 The AV1 bitstream specification is the normative reference for everything else.

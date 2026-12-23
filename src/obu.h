@@ -7,6 +7,6 @@ int obu_write_headers(int width, int height, uint8_t **out, size_t *size);      
 /* OBU_FRAME: shown key frame or single-reference inter frame (LAST = slot 0), 1 tile. */
 int obu_write_td(uint8_t *dst);                                                      /* returns bytes */
 int obu_write_seq(int width, int height, uint8_t *dst);                              /* returns bytes */
-int obu_write_frame(int width, int height, int base_q_idx, int disable_cdf_update, int is_key, const int lf[4],
+int obu_write_frame(int width, int height, int base_q_idx, int disable_cdf_update, int is_key, const int lf[4], const int cdef[5],
                     const uint8_t *tile, size_t tile_size, uint8_t **out, size_t *size);
 #endif

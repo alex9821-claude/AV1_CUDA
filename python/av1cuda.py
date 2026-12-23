@@ -6,12 +6,12 @@ import ctypes as C, os, numpy as np
 _lib = C.CDLL(os.environ.get("AV1CUDA_LIB", "libav1cuda.so"))
 
 class _Cfg(C.Structure):
-    _fields_ = [(n, C.c_int) for n in ("width", "height", "fps_num", "fps_den", "qindex", "use_cuda", "keyint", "me_range", "debug_random_mv", "bitrate", "disable_deblock")]
+    _fields_ = [(n, C.c_int) for n in ("width", "height", "fps_num", "fps_den", "qindex", "use_cuda", "keyint", "me_range", "debug_random_mv", "bitrate", "disable_deblock", "disable_cdef")]
 class _Frame(C.Structure):
     _fields_ = [("plane", C.c_void_p * 3), ("stride", C.c_int * 3)]
 class _Stats(C.Structure):          # must mirror av1c_stats in include/av1cuda.h field for field
     _fields_ = [("psnr_y", C.c_double), ("psnr_u", C.c_double), ("psnr_v", C.c_double), ("nonzero_coeffs", C.c_uint64),
-                ("bytes", C.c_size_t), ("is_key", C.c_int), ("qindex", C.c_int), ("lf_level", C.c_int * 4),
+                ("bytes", C.c_size_t), ("is_key", C.c_int), ("qindex", C.c_int), ("lf_level", C.c_int * 4), ("cdef", C.c_int * 5),
                 ("inter_blocks", C.c_uint64), ("skip_blocks", C.c_uint64), ("newmv_blocks", C.c_uint64),
                 ("nearest_blocks", C.c_uint64), ("zero_blocks", C.c_uint64), ("large_blocks", C.c_uint64),
                 ("me_ms", C.c_double), ("enc_ms", C.c_double),
@@ -31,8 +31,8 @@ _lib.av1c_get_recon.restype = C.c_void_p
 _lib.av1c_get_recon.argtypes = [C.c_void_p, C.c_int, C.POINTER(C.c_int)]
 
 class Encoder:
-    def __init__(self, width, height, qindex=100, fps=(30, 1), cuda=True, keyint=0, me_range=16, bitrate=0, deblock=True, random_mv=False):
-        self._h = _lib.av1c_create(C.byref(_Cfg(width, height, fps[0], fps[1], qindex, int(cuda), keyint, me_range, int(random_mv), bitrate, int(not deblock))))
+    def __init__(self, width, height, qindex=100, fps=(30, 1), cuda=True, keyint=0, me_range=16, bitrate=0, deblock=True, cdef=True, random_mv=False):
+        self._h = _lib.av1c_create(C.byref(_Cfg(width, height, fps[0], fps[1], qindex, int(cuda), keyint, me_range, int(random_mv), bitrate, int(not deblock), int(not cdef))))
         if not self._h: raise RuntimeError("encoder init failed")
         self.w, self.h = width, height
 

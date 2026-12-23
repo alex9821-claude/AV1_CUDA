@@ -18,7 +18,7 @@ static int read_line(FILE *f, char *b, int n) {
 }
 
 int main(int argc, char **argv) {
-    const char *in = NULL, *outp = NULL, *reconp = NULL; int q = 100, cuda = 0, keyint = 0, range = 16, rmv = 0, kbps = 0, nodb = 0;
+    const char *in = NULL, *outp = NULL, *reconp = NULL; int q = 100, cuda = 0, keyint = 0, range = 16, rmv = 0, kbps = 0, nodb = 0, nocdef = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-q") && i + 1 < argc) q = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--cuda")) cuda = 1;
@@ -26,12 +26,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--range") && i + 1 < argc) range = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--random-mv")) rmv = 1;
         else if (!strcmp(argv[i], "--no-deblock")) nodb = 1;
+        else if (!strcmp(argv[i], "--no-cdef")) nocdef = 1;
         else if (!strcmp(argv[i], "--bitrate") && i + 1 < argc) kbps = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) outp = argv[++i];
         else if (!strcmp(argv[i], "--recon") && i + 1 < argc) reconp = argv[++i];
         else in = argv[i];
     }
-    if (!in) { fprintf(stderr, "usage: %s in.y4m [-q 1..255] [--cuda] [--range px] [--keyint N] [--bitrate kbps] [--no-deblock] [-o out.ivf] [--recon out.yuv] [--random-mv]\n", argv[0]); return 2; }
+    if (!in) { fprintf(stderr, "usage: %s in.y4m [-q 1..255] [--cuda] [--range px] [--keyint N] [--bitrate kbps] [--no-deblock] [--no-cdef] [-o out.ivf] [--recon out.yuv] [--random-mv]\n", argv[0]); return 2; }
     FILE *f = fopen(in, "rb"); if (!f) { perror(in); return 1; }
     char line[1024]; int w = 0, h = 0, fn = 30, fd = 1;
     if (!read_line(f, line, sizeof line) || strncmp(line, "YUV4MPEG2", 9)) { fprintf(stderr, "not a Y4M file\n"); return 1; }
@@ -40,7 +41,7 @@ int main(int argc, char **argv) {
         else if (t[0] == 'F') sscanf(t + 1, "%d:%d", &fn, &fd);
         else if (t[0] == 'C' && strncmp(t + 1, "420", 3)) { fprintf(stderr, "only 4:2:0 supported\n"); return 1; }
     }
-    av1c_config cfg = { w, h, fn, fd, q, cuda, keyint, range, rmv, kbps * 1000, nodb };
+    av1c_config cfg = { w, h, fn, fd, q, cuda, keyint, range, rmv, kbps * 1000, nodb, nocdef };
     av1c_encoder *e = av1c_create(&cfg); if (!e) { fprintf(stderr, "encoder init failed\n"); return 1; }
     size_t cw = (w + 1) / 2, ch = (h + 1) / 2, fsz = (size_t)w * h + 2 * cw * ch;
     uint8_t *buf = malloc(fsz); int n = 0; double sum = 0, total_bytes = 0;
@@ -52,7 +53,7 @@ int main(int argc, char **argv) {
         av1c_frame fr = {{buf, buf + (size_t)w * h, buf + (size_t)w * h + cw * ch}, {w, (int)cw, (int)cw}};
         av1c_stats st; int r = av1c_encode_frame(e, &fr, &st);
         if (r) { fprintf(stderr, "frame %d failed: %d\n", n, r); return 1; }
-        printf("frame %d %s: q%d %s backend, %zu bytes, PSNR Y/U/V %.2f/%.2f/%.2f dB, %.1f ms (motion search %.1f ms), lf %d/%d/%d", n, st.is_key ? "KEY  " : "INTER", st.qindex, st.backend, st.bytes, st.psnr_y, st.psnr_u, st.psnr_v, st.enc_ms, st.me_ms, st.lf_level[0], st.lf_level[2], st.lf_level[3]);
+        printf("frame %d %s: q%d %s backend, %zu bytes, PSNR Y/U/V %.2f/%.2f/%.2f dB, %.1f ms (motion search %.1f ms), lf %d/%d/%d cdef %d/%d/%d/%d", n, st.is_key ? "KEY  " : "INTER", st.qindex, st.backend, st.bytes, st.psnr_y, st.psnr_u, st.psnr_v, st.enc_ms, st.me_ms, st.lf_level[0], st.lf_level[2], st.lf_level[3], st.cdef[1], st.cdef[2], st.cdef[3], st.cdef[4]);
         if (!st.is_key) printf("  [%llu blocks: %llu zero, %llu nearest, %llu newmv, %llu skip, %llu large]", (unsigned long long)st.inter_blocks,
                                (unsigned long long)st.zero_blocks, (unsigned long long)st.nearest_blocks, (unsigned long long)st.newmv_blocks, (unsigned long long)st.skip_blocks, (unsigned long long)st.large_blocks);
         printf("\n");

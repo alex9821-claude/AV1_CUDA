@@ -49,7 +49,7 @@ static int seq_payload(int width, int height, bitwriter *wp) {
     bw_put(&w, 0, 1);            /* seq_choose_screen_content_tools */
     bw_put(&w, 0, 1);            /* seq_force_screen_content_tools = 0 */
     bw_put(&w, 0, 1);            /* enable_superres */
-    bw_put(&w, 0, 1);            /* enable_cdef (stage 4) */
+    bw_put(&w, 1, 1);            /* enable_cdef */
     bw_put(&w, 0, 1);            /* enable_restoration (stage 4) */
     /* color_config */
     bw_put(&w, 0, 1);            /* high_bitdepth */
@@ -83,7 +83,7 @@ static int tile_log2(int blk, int target) { int k = 0; while ((blk << k) < targe
 
 /* Uncompressed header for our fixed tool set (spec 5.9): key frame, shown, 64x64 SBs,
  * single tile, no segmentation/delta-q/loop-filter/cdef/restoration, TX_MODE_LARGEST. */
-int obu_write_frame(int width, int height, int base_q_idx, int disable_cdf_update, int is_key, const int lf[4],
+int obu_write_frame(int width, int height, int base_q_idx, int disable_cdf_update, int is_key, const int lf[4], const int cdef[5],
                     const uint8_t *tile, size_t tile_size, uint8_t **out, size_t *size) {
     bitwriter w; if (bw_init(&w, 64)) return -1;
     int mi_cols = 2 * ((width + 7) >> 3), mi_rows = 2 * ((height + 7) >> 3);
@@ -129,6 +129,10 @@ int obu_write_frame(int width, int height, int base_q_idx, int disable_cdf_updat
     bw_put(&w, lf[0], 6); bw_put(&w, lf[1], 6);
     if (lf[0] || lf[1]) { bw_put(&w, lf[2], 6); bw_put(&w, lf[3], 6); }
     bw_put(&w, 0, 3); bw_put(&w, 0, 1);
+    /* cdef_params: one strength set (cdef_bits = 0): damping-3, then luma pri/sec and chroma pri/sec (sec 4 is coded as 3) */
+    bw_put(&w, cdef[0] - 3, 2); bw_put(&w, 0, 2);
+    bw_put(&w, cdef[1], 4); bw_put(&w, cdef[2] == 4 ? 3 : cdef[2], 2);
+    bw_put(&w, cdef[3], 4); bw_put(&w, cdef[4] == 4 ? 3 : cdef[4], 2);
     bw_put(&w, 0, 1);                 /* tx_mode_select = 0 -> TX_MODE_LARGEST */
     if (!is_key) bw_put(&w, 0, 1);    /* reference_select = 0: single reference only */
     bw_put(&w, 0, 1);                 /* reduced_tx_set */
