@@ -33,6 +33,11 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 - Deblocking filter (4/6/8/14-tap, edge/size rules, chroma 6-tap): per-frame level search per plane against the source, applied in place before
   the frame becomes a reference; luma-off disables chroma as the syntax requires. dav1d bit-exact incl. 64x64 blocks. BD-rate vs off: -19..-25% on
   smooth/static/sub-pel clips, -2% on the busy edges clip (synthetic content). Each pass is data parallel (GPU port is a backlog item).
+- CDEF: one strength set per frame (cdef_bits = 0, so block syntax is unchanged): direction/variance search per 8x8, adjusted primary strength, secondary
+  taps, filter-region availability by the padded mi grid, skip rule (all four mi skipped). Greedy per-frame strength search (primary then secondary,
+  luma then chroma) against the source on a sample of 64x64 blocks; damping = 3 + (q>>6). dav1d bit-exact on 600 configs incl. odd sizes.
+  BD-rate vs deblocking only: -9.4% static, -6.0% smooth, -5.0% sub-pel, -23.6% edges (synthetic). ~12 ms/frame at 320x192 on the CPU;
+  per-8x8 filtering is data parallel (GPU port is a backlog item), as is a per-64x64 strength index (cdef_bits > 0).
 - Rate control (average bitrate): per-frame quantizer from inter-frame bit feedback with GOP budgeting and a 30-frame drift repayment; key frames at
   q-6. Within ~2% of target on smooth/sub-pel/static clips at 150-1000 kbps (320x192), <=10% worst reachable case; unreachable targets (noise floor,
   q at its limit) saturate instead of oscillating. Decode stays bit-exact with the changing quantizer. Also via FFmpeg `-b:v`.
@@ -52,7 +57,7 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
    (then re-check the MV-stack "extra search", which is skipped today because every candidate is LAST).
 3. Inter tools: multiple references, bidirectional/compound, order hints,
    temporal MVs, OBMC/warped motion, switchable interp filters.
-4. In-loop filters: CDEF and loop restoration (disabled; the header says so). Deblocking is done.
+4. Loop restoration (disabled; the header says so). Deblocking and CDEF are done.
 5. Full RDO (current decisions are SATD/SAD heuristics), lookahead and scene-cut, CRF and two-pass modes, VBV constraints; multi-tile and threading.
 6. GPU residency: keep source/recon frames on the device; GPU wavefront recon; move analysis (SATD, mode costs) to CUDA.
 7. CUDA-frame input to the FFmpeg encoder (AV_PIX_FMT_CUDA); Python: device-pointer input, 10-bit; upstreaming the FFmpeg patch.

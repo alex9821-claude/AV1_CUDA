@@ -23,8 +23,9 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 | Motion search on the GPU (CUDA), open-loop hierarchical 8/16/32/64 | first version verified on a GPU; the rewritten hierarchical kernel needs a fresh run of `scripts/gpu_selftest.sh` ([`docs/GPU_TESTING.md`](docs/GPU_TESTING.md)) |
 | FFmpeg encoder (`libav1cuda`, IVF/MP4/MKV) | verified on the CPU backend; CUDA path untested |
 | Deblocking filter (levels searched per plane/frame against the source) | verified; -19% to -25% bits at equal PSNR on smooth/static/sub-pel clips |
+| CDEF (direction search, primary/secondary strengths searched per frame) | verified; a further -5% to -24% bits at equal PSNR on top of deblocking |
 | Average-bitrate rate control (`--bitrate`, `-b:v`) | verified: within ~2% on smooth/sub-pel/static content, ~10% worst reachable case |
-| Directional intra, coded blocks above 8x8, CDEF, loop restoration, multi-reference | not implemented |
+| Directional intra, coded blocks above 8x8, loop restoration, multi-reference | not implemented |
 
 On a clip with global motion, inter coding is ~64% smaller than all-intra at slightly higher PSNR.
 Chroma is coded (4x4 transforms per 8x8 luma block) and checked against dav1d in all three planes.
@@ -68,6 +69,7 @@ build/av1cuda in.y4m -q 100 --cuda --range 32 -o out.ivf
 | `--range N` | motion search range in pixels, default 16, max 127 |
 | `--keyint N` | key frame every N frames (0 = only the first) |
 | `--no-deblock` | turn the deblocking filter off (on by default; levels are searched per frame) |
+| `--no-cdef` | turn CDEF off (on by default; one strength set is searched per frame) |
 | `--bitrate KBPS` | average-bitrate mode: the quantizer is adapted per frame to hit the target (`-q` is the starting point) |
 | `-o file.ivf` | write an IVF file |
 | `--recon file.yuv` | dump the encoder's reconstruction (used by the tests) |
@@ -158,6 +160,7 @@ src/rangecoder.c      AV1 range coder + CDF adaptation
 src/obu.c             sequence / frame headers, OBU framing      src/bitwriter.c  bit packing
 src/invtx.c           bit-exact integer inverse DCT (ported from SVT-AV1)
 src/deblock.c         deblocking filter (spec 7.14; kernels cross-checked against rav1e)
+src/cdef.c            CDEF (spec 7.15; direction search/filter cross-checked against rav1e)
 src/mc.c              motion compensation (spec 7.11.3)
 src/kernels_ref.c     CPU reference kernels (incl. hierarchical ME)   src/kernels.cu  CUDA kernels (same interface, must match exactly)
 src/*_tables.h        generated from SVT-AV1 by tools/gen_cdf_tables.py
