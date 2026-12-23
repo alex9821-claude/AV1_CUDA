@@ -37,6 +37,7 @@ ffmpeg -i in.mp4 -c:v libav1cuda -b:v 2M -g 120 out.mp4           # average bitr
 | `-qp N` | base quantizer index 1..255 (default 100); lower is better quality; the starting point when `-b:v` is set |
 | `-b:v RATE` | average-bitrate mode (per-frame quantizer control) |
 | `-me-range N` | motion search range in pixels (default 16, max 127) |
+| `-deblock 0/1`, `-cdef 0/1` | in-loop filters (both on by default; strengths/levels are searched per frame) |
 | `-cuda 0/1` | use the CUDA backend for motion search (default 1; falls back to the CPU if unavailable) |
 | `-g N` | key frame interval: `0` intra only, negative = never re-key, default FFmpeg's 12 |
 
