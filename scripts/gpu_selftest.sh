@@ -21,9 +21,17 @@ cmake -S . -B build-cuda -DAV1C_WITH_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="${cap}"
 grep -q "CUDA backend ON" <(cmake -S . -B build-cuda 2>&1) || { echo "FAIL: CMake did not enable the CUDA backend"; exit 1; }
 cmake --build build-cuda -j"$(nproc)" 2>&1 | tail -3 || { echo "FAIL: build"; exit 1; }
 
+echo; echo "== 0. CUDA start-up cost (one process, 2 tiny frames) =="
+tmp0=$(mktemp -d); python3 tests/make_clip.py 64 64 2 "$tmp0/t.y4m" smooth 2>/dev/null && {
+  t=$(date +%s.%N); ./build-cuda/av1cuda "$tmp0/t.y4m" -q 80 >/dev/null; t1=$(date +%s.%N)
+  ./build-cuda/av1cuda "$tmp0/t.y4m" -q 80 --cuda >/dev/null; t2=$(date +%s.%N)
+  echo "cpu: $(python3 -c "print(round($t1 - $t, 2))") s    cuda: $(python3 -c "print(round($t2 - $t1, 2))") s   (the difference is paid once per process: driver + context + allocations)"; }
+stage_t=$SECONDS
+
 echo; echo "== 1. kernel tests =="
 LD_LIBRARY_PATH=build-cuda ./build-cuda/test_kernels || fail=1
 
+echo "   (stage 1 took $((SECONDS - stage_t)) s)"; stage_t=$SECONDS
 echo; echo "== 2. CPU vs CUDA encode, byte-identical output =="
 tmp=$(mktemp -d); python3 tests/make_clip.py 640 360 6 "$tmp/c.y4m" smooth 2>/dev/null || echo "(numpy needed for clips: pip install numpy)"
 if [ -f "$tmp/c.y4m" ]; then
@@ -35,11 +43,13 @@ if [ -f "$tmp/c.y4m" ]; then
   done
 fi
 
-echo; echo "== 3. dav1d bit-exact, CUDA backend =="
+echo "   (stage 2 took $((SECONDS - stage_t)) s)"; stage_t=$SECONDS
+echo; echo "== 3. dav1d bit-exact, CUDA backend (in-process: one CUDA context for all configs) =="
 if python3 -c "import av, numpy" 2>/dev/null; then
-  AV1C_FLAGS=--cuda AV1C_CLI=./build-cuda/av1cuda AV1C_LIBDIR=build-cuda python3 tests/stress_dav1d.py || fail=1
+  AV1C_INPROC=1 AV1CUDA_LIB="$PWD/build-cuda/libav1cuda.so" AV1C_FLAGS=--cuda python3 tests/stress_dav1d.py || fail=1
 else echo "skipped (pip install av numpy)"; fi
 
+echo "   (stage 3 took $((SECONDS - stage_t)) s)"; stage_t=$SECONDS
 echo; echo "== 4. timing, 1280x720, 4 frames, motion range 32 =="
 if python3 tests/make_clip.py 1280 720 4 "$tmp/hd.y4m" smooth 2>/dev/null; then
   for mode in "" "--cuda"; do
