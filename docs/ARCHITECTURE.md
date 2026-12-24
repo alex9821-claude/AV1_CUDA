@@ -37,7 +37,7 @@ decoder desynchronises. Concretely:
 * Inter frames use `error_resilient_mode = 1`: CDFs reset to defaults every frame, no state carried between frames.
 * Every inter block uses reference `LAST`. This is why the "extra search" step of the MV candidate list is omitted;
   it must be implemented before intra blocks or additional references appear in inter frames.
-* Each coded block (8x8, or 16x16 in inter frames) carries one square luma transform and two half-size chroma transforms (DCT_DCT only; chroma
+* Each coded block (8x8 or 16x16) carries one square luma transform and two half-size chroma transforms (DCT_DCT only; chroma
   transform type is implied, luma's is signalled). The block `skip` flag is set only if all three planes quantize to zero.
 * Intra chroma uses `UV_DC_PRED` (no CfL); inter chroma is motion compensated from the reference chroma planes.
 * Frame dimensions need not be multiples of 8, but the coded area is padded to 8; the encoder replicates edge
