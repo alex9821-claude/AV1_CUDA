@@ -18,6 +18,9 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 - Luma 8x8 and chroma 4x4: DC_PRED chroma, DCT_DCT, DCT_DCT, coefficient coding up to the Golomb escape, integer inverse transform (idct4/idct8).
 - Inter (single reference LAST, error-resilient frames): MV candidate stack + mode contexts, NEWMV/NEARESTMV/GLOBALMV,
   MV coding, sub-pel MC (luma 8-tap quarter-pel; chroma 4-tap at 1/8-pel positions, forced by the half-pel chroma motion in the test clips), off-frame references, inter tx type, skip.
+- Coded 16x16 inter blocks (one MV, 16x16 luma DCT, 8x8 chroma DCT; tx-type sets DTT9_IDTX_1DDCT/DTT4_IDTX, 9-symbol EOB CDF, 16-point integer
+  inverse DCT unit-tested against float): chosen where the four 8x8 motion vectors agree and the estimated residual bits of one transform beat four
+  (plus overhead). Random-MV mode forces them at random. BD-rate vs 8x8-only coding: smooth -13.7%, edges -1.8%, sub-pel -1.5%, static -0.4%.
 - Large inter blocks (16x16, 32x32, 64x64, no residual): chosen only when one MV predicts the block so well that all its 8x8/4x4
   transform blocks quantize to zero. MV stack exercised at all sizes (random-MV mode forces them). ~48% smaller on static-background content.
 - NEARMV and NEWMV with DRL predictor selection (stack entries 0..3), MV classification/rate estimate, quarter-pel refinement
@@ -52,7 +55,7 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 - Pascal-specific: nothing assumed beyond `__syncthreads`; profile occupancy/shared-memory use on a real GTX 10xx.
 
 ## NOT IMPLEMENTED YET (rough priority)
-1. Coded (non-skip) blocks above 8x8 and transform sizes/types above 8x8 (16/32/64-point DCT, rectangular, ADST, identity).
+1. Coded blocks and transforms above 16x16 (32/64-point DCT with the dequant shift, rectangular blocks), intra 16x16 and larger, ADST/identity transform types, tx-size selection/splitting.
 2. Directional intra modes (with edge filter/upsampling, angle deltas), chroma modes beyond DC, CfL, palette, and intra blocks inside inter frames
    (then re-check the MV-stack "extra search", which is skipped today because every candidate is LAST).
 3. Inter tools: multiple references, bidirectional/compound, order hints,

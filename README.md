@@ -19,13 +19,13 @@ which has no hardware AV1 encoder, and newer consumer GPUs.
 |---|---|
 | Bitstream (sequence/frame headers, OBUs, range coder, CDF adaptation, IVF output) | verified vs dav1d |
 | Intra frames: luma DC/V/H/Paeth/Smooth(3) prediction chosen by SATD + true signalling cost, chroma DC, 8x8/4x4 transforms | verified |
-| Inter frames: single reference, 8x8 coded blocks plus 16/32/64 skip blocks, NEWMV/NEARESTMV/NEARMV/GLOBALMV, quarter-pel luma and 1/8-pel chroma MC, full-pel GPU/CPU search + CPU quarter-pel refinement, NEARMV/DRL | verified |
+| Inter frames: single reference, 8x8 and 16x16 coded blocks plus 16/32/64 skip blocks, NEWMV/NEARESTMV/NEARMV/GLOBALMV, quarter-pel luma and 1/8-pel chroma MC, full-pel GPU/CPU search + CPU quarter-pel refinement, NEARMV/DRL | verified |
 | Motion search on the GPU (CUDA), open-loop hierarchical 8/16/32/64 | first version verified on a GPU; the rewritten hierarchical kernel needs a fresh run of `scripts/gpu_selftest.sh` ([`docs/GPU_TESTING.md`](docs/GPU_TESTING.md)) |
 | FFmpeg encoder (`libav1cuda`, IVF/MP4/MKV) | verified on the CPU backend; CUDA path untested |
 | Deblocking filter (levels searched per plane/frame against the source) | verified; -19% to -25% bits at equal PSNR on smooth/static/sub-pel clips |
 | CDEF (direction search, primary/secondary strengths searched per frame) | verified; a further -5% to -24% bits at equal PSNR on top of deblocking |
 | Average-bitrate rate control (`--bitrate`, `-b:v`) | verified: within ~2% on smooth/sub-pel/static content, ~10% worst reachable case |
-| Directional intra, coded blocks above 8x8, loop restoration, multi-reference | not implemented |
+| Directional intra, intra 16x16+, coded blocks above 16x16, loop restoration, multi-reference | not implemented |
 
 On a clip with global motion, inter coding is ~64% smaller than all-intra at slightly higher PSNR.
 Chroma is coded (4x4 transforms per 8x8 luma block) and checked against dav1d in all three planes.
@@ -173,7 +173,7 @@ More detail, including the invariants to preserve when adding coding tools, is i
 
 ## Limitations
 
-8-bit 4:2:0 only; frame size >= 16x16; coded blocks are 8x8 (larger blocks are skip-only), DCT only; one reference frame;
+8-bit 4:2:0 only; frame size >= 16x16; coded blocks are 8x8 or 16x16 (inter only; larger blocks are skip-only), DCT only; one reference frame;
 no in-loop filters, rate control or multi-threading. Not a drop-in replacement for libaom/SVT-AV1/NVENC yet.
 
 ## License and credits
