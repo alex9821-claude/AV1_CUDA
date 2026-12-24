@@ -1,7 +1,9 @@
 #include "rangecoder.h"
 #include <stdlib.h>
+#include <string.h>
 
 int ec_init(ec_enc *e, size_t cap) {
+    e->log = NULL;
     e->pre = malloc(cap * sizeof *e->pre); e->cap = cap; e->offs = 0;
     e->low = 0; e->rng = 0x8000; e->cnt = -9; e->err = e->pre ? 0 : 1; e->adapt = 0;
     return e->err;
@@ -46,18 +48,57 @@ static void adapt(uint16_t *icdf, int s, int nsyms) {
     icdf[nsyms] += (count < 32);
 }
 
+static ec_log_entry *log_push(ec_log *l) {
+    if (l->n == l->cap) {
+        size_t nc = l->cap ? l->cap * 2 : 4096; ec_log_entry *ne = realloc(l->e, nc * sizeof *ne);
+        if (!ne) return NULL;
+        l->e = ne; l->cap = nc;
+    }
+    return &l->e[l->n++];
+}
+
 void ec_symbol(ec_enc *e, int s, uint16_t *icdf, int nsyms) {
+    if (e->log) {
+        ec_log_entry *g = log_push(e->log); if (!g) { e->err = 1; return; }
+        memcpy(g->cdf, icdf, (size_t)(nsyms + 1) * sizeof(uint16_t)); g->nsyms = (uint8_t)nsyms; g->sym = (uint8_t)s; g->kind = 0; g->val = 0;
+        if (e->adapt) adapt(icdf, s, nsyms);
+        return;
+    }
     encode_q15(e, s > 0 ? icdf[s - 1] : 32768, icdf[s], s, nsyms);
     if (e->adapt) adapt(icdf, s, nsyms);
 }
 
+void ec_log_marker(ec_enc *e, int r, int c) {
+    if (!e->log) return;
+    ec_log_entry *g = log_push(e->log); if (!g) { e->err = 1; return; }
+    g->kind = 2; g->val = (r << 16) | c; g->nsyms = 0; g->sym = 0;
+}
+
 void ec_literal(ec_enc *e, uint32_t v, int nbits) {
+    if (e->log) {
+        ec_log_entry *g = log_push(e->log); if (!g) { e->err = 1; return; }
+        g->kind = 1; g->nsyms = (uint8_t)nbits; g->val = (int32_t)v; g->sym = 0;
+        return;
+    }
     static const uint16_t half[2] = { 16384, 0 };
     for (int i = nbits - 1; i >= 0; i--) {
         int b = (v >> i) & 1;
         encode_q15(e, b ? half[0] : 32768, b ? half[1] : half[0], b, 2);
     }
 }
+
+int ec_replay(ec_enc *dst, const ec_log *log, void (*marker)(void *, int, int), void *user) {
+    int saved_adapt = dst->adapt; dst->adapt = 0; ec_log *saved_log = dst->log; dst->log = NULL;
+    for (size_t i = 0; i < log->n; i++) {
+        const ec_log_entry *g = &log->e[i];
+        if (g->kind == 0) { uint16_t cdf[18]; memcpy(cdf, g->cdf, sizeof cdf); ec_symbol(dst, g->sym, cdf, g->nsyms); }
+        else if (g->kind == 1) ec_literal(dst, (uint32_t)g->val, g->nsyms);
+        else if (marker) marker(user, g->val >> 16, g->val & 0xffff);
+    }
+    dst->adapt = saved_adapt; dst->log = saved_log;
+    return dst->err;
+}
+void ec_log_free(ec_log *log) { free(log->e); log->e = NULL; log->n = log->cap = 0; }
 
 uint8_t *ec_finish(ec_enc *e, size_t *size) {
     uint64_t l = e->low; int c = e->cnt, s = 10; uint64_t m = 0x3FFF;

@@ -17,6 +17,14 @@ typedef struct {
     int debug_random_mv; uint32_t seed;             /* test mode: pick MVs at random to exercise all syntax paths */
     uint64_t inter_blocks, skip_blocks, newmv_blocks, nearest_blocks, zero_blocks, large_blocks;   /* out: stats */
 } tile_job;
+typedef struct tile_ctx tile_ctx;
+struct LrPlan;
+/* Two-step tile coding. tile_begin codes the whole tile (decisions, prediction, reconstruction) and records the syntax
+ * symbols in a log; the in-loop filters can then run on the reconstruction, and tile_finish range-codes the log, inserting
+ * loop-restoration syntax (from `lr`, may be NULL) at each superblock. tile_abort discards a begun tile. */
+int  tile_begin(tile_job *j, tile_ctx **ctx);
+int  tile_finish(tile_ctx *ctx, const struct LrPlan *lr, uint8_t **out, size_t *size);
+void tile_abort(tile_ctx *ctx);
 /* Encodes the single tile of an intra frame. Writes recon[]. Returns 0 or negative AV1C_ERR. */
 int tile_encode(tile_job *j, uint8_t **out, size_t *size);
 #endif

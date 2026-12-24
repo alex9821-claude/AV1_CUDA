@@ -806,7 +806,9 @@ static void decode_partition(T *t, int r, int c, int n4) {
     decode_partition(t, r + h, c, h); decode_partition(t, r + h, c + h, h);
 }
 
-int tile_encode(tile_job *j, uint8_t **out, size_t *size) {
+struct tile_ctx { ec_log log; };
+
+int tile_begin(tile_job *j, tile_ctx **outctx) {
     init_dct();
     T *t = calloc(1, sizeof *t); if (!t) return AV1C_ERR_ALLOC;
     t->job = j; t->mi_cols = 2 * ((j->width + 7) >> 3); t->mi_rows = 2 * ((j->height + 7) >> 3);
@@ -842,17 +844,38 @@ int tile_encode(tile_job *j, uint8_t **out, size_t *size) {
     COPYQ(t->base, av1_default_coeff_base_multi_cdfs, q);
     COPYQ(t->br, av1_default_coeff_lps_multi_cdfs, q);
     COPYQ(t->dc_sign, av1_default_dc_sign_cdfs, q);
-    if (ec_init(&t->ec, n * 256 + 4096)) { free(t->mvi); free(t->skip); free(t); return AV1C_ERR_ALLOC; }
+    tile_ctx *tc = calloc(1, sizeof *tc);
+    if (!tc || ec_init(&t->ec, 16)) { free(tc); free(t->mvi); free(t->skip); free(t); return AV1C_ERR_ALLOC; }
+    t->ec.log = &tc->log;                                        /* record symbols; they are range-coded by tile_finish */
     t->ec.adapt = j->adapt; j->nonzero = 0; j->inter_blocks = j->skip_blocks = j->newmv_blocks = j->nearest_blocks = j->zero_blocks = j->large_blocks = 0;
     for (int sr = 0; sr < t->mi_rows; sr += 16)
-        for (int sc = 0; sc < t->mi_cols; sc += 16) decode_partition(t, sr, sc, 16);
+        for (int sc = 0; sc < t->mi_cols; sc += 16) { ec_log_marker(&t->ec, sr, sc); decode_partition(t, sr, sc, 16); }
     j->out_mi = malloc(n * 4);
     if (j->out_mi) {
         memcpy(j->out_mi, t->wlog2, n); memcpy(j->out_mi + n, t->hlog2, n); memcpy(j->out_mi + 2 * n, t->skip, n);
         for (size_t i = 0; i < n; i++) j->out_mi[3 * n + i] = t->mvi[i].inter;
     }
-    *out = ec_finish(&t->ec, size);
-    int err = *out ? 0 : AV1C_ERR_ALLOC;
+    int err = t->ec.err ? AV1C_ERR_ALLOC : 0;
+    free(t->ec.pre);
     for (int p = 0; p < 3; p++) { free(t->above_lvl[p]); free(t->above_dc[p]); free(t->left_lvl[p]); free(t->left_dc[p]); }
-    free(t->mvi); free(t->skip); free(t); return err;
+    free(t->mvi); free(t->skip); free(t);
+    if (err) { ec_log_free(&tc->log); free(tc); return err; }
+    *outctx = tc; return 0;
+}
+
+void tile_abort(tile_ctx *tc) { if (tc) { ec_log_free(&tc->log); free(tc); } }
+
+int tile_finish(tile_ctx *tc, const struct LrPlan *lr, uint8_t **out, size_t *size) {
+    (void)lr;
+    ec_enc ec;
+    if (ec_init(&ec, tc->log.n * 4 + 4096)) { tile_abort(tc); return AV1C_ERR_ALLOC; }
+    ec_replay(&ec, &tc->log, NULL, NULL);
+    *out = ec_finish(&ec, size);
+    tile_abort(tc);
+    return *out ? 0 : AV1C_ERR_ALLOC;
+}
+
+int tile_encode(tile_job *j, uint8_t **out, size_t *size) {
+    tile_ctx *tc; int r = tile_begin(j, &tc);
+    return r ? r : tile_finish(tc, NULL, out, size);
 }

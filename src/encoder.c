@@ -195,7 +195,7 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
         me_ms = now_ms() - tm;
     }
     uint8_t *tile; size_t tsz;
-    int r = tile_encode(&j, &tile, &tsz); if (r) return r;
+    tile_ctx *tc; int r = tile_begin(&j, &tc); if (r) return r;
     int lf[4] = { 0, 0, 0, 0 };
     if (!e->cfg.disable_deblock && j.out_mi) {
         const size_t n = (size_t)e->mi_rows * e->mi_cols;
@@ -211,6 +211,7 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
     }
     const int cdefv[5] = { cdp.damping, cdp.y_pri, cdp.y_sec, cdp.uv_pri, cdp.uv_sec };
     free(j.out_mi); j.out_mi = NULL;
+    r = tile_finish(tc, NULL, &tile, &tsz); if (r) return r;
     uint8_t *frame; size_t fsz;
     r = obu_write_frame(e->cfg.width, e->cfg.height, fq, !e->adapt, is_key, lf, cdefv, tile, tsz, &frame, &fsz);
     free(tile); if (r) return AV1C_ERR_ALLOC;
