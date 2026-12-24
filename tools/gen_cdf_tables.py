@@ -11,7 +11,7 @@ NAMES = [
  "default_partition_cdf", "svt_aom_default_kf_y_mode_cdf", "default_uv_mode_cdf",
  "default_skip_cdfs", "default_intra_ext_tx_cdf", "default_angle_delta_cdf",
  "av1_default_dc_sign_cdfs", "av1_default_txb_skip_cdfs", "av1_default_eob_extra_cdfs",
- "av1_default_eob_multi16_cdfs", "av1_default_eob_multi64_cdfs",
+ "av1_default_eob_multi16_cdfs", "av1_default_eob_multi64_cdfs", "av1_default_eob_multi256_cdfs",
  "av1_default_coeff_lps_multi_cdfs", "av1_default_coeff_base_multi_cdfs",
  "av1_default_coeff_base_eob_multi_cdfs",
  "default_intra_inter_cdf", "default_single_ref_cdf", "default_newmv_cdf", "default_zeromv_cdf",
@@ -93,6 +93,12 @@ for n in NAMES:
 m = re.search(r"static const NmvContext default_nmv_context = \{.*?\n\};", src, re.S)
 if not m: sys.exit("nmv table not found")
 print(m.group(0) + "\n")
+csrc = open(f"{root}/Source/Lib/Codec/coefficients.c").read()
+m = re.search(r"eb_av1_nz_map_ctx_offset_16x16\[256\] = \{(.*?)\};", csrc, re.S)
+vals = [int(x) for x in re.findall(r"-?\d+", m.group(1))]
+assert len(vals) == 256
+print("/* av1_nz_map_ctx_offset_16x16 (SVT-AV1 coefficients.c) */")
+print("static const int8_t nz_off16[256] = {" + ",".join(map(str, vals)) + "};\n")
 print("#endif")
 # interpolation kernels (inter_prediction.c)
 isrc = open(f"{root}/Source/Lib/Codec/inter_prediction.c").read()
