@@ -49,13 +49,14 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
   q at its limit) saturate instead of oscillating. Decode stays bit-exact with the changing quantizer. Also via FFmpeg `-b:v`.
 - C API + CLI + Python wrapper (struct sizes checked at import via `av1c_abi_size`).
 
-## WRITTEN BUT NEVER RUN (no GPU/nvcc in the dev sandbox)
-- `src/kernels.cu`: hierarchical ME (`k_pad`, `k_me_hier`, used when `use_cuda=1`; REWRITTEN since the last successful GPU run, so it needs a fresh
-  `scripts/gpu_selftest.sh`) and an 8x8 DCT/quant kernel
-  (not on the encode path yet). The FFmpeg `-cuda 1` path is the same code. Only syntax-checked (as C++ against stub CUDA declarations). Procedure:
-  `scripts/gpu_selftest.sh` (see docs/GPU_TESTING.md). Search range must stay <= 127 (packed sort key). First version is untuned: one thread per 8x8 block reading global memory directly;
-  next steps are shared-memory tiles, byte-packed SADs, an HME pyramid and multi-reference (see docs/REFERENCES.md).
-- Pascal-specific: nothing assumed beyond `__syncthreads`; profile occupancy/shared-memory use on a real GTX 10xx.
+## GPU
+- `src/kernels.cu` hierarchical ME (`k_pad`, `k_me_hier`): `scripts/gpu_selftest.sh` PASSED on a real GPU (CUDA vs CPU identical at every block size and tie
+  case, CPU/CUDA encodes byte-identical, dav1d bit-exact with `--cuda`). Stage 3 (600 configs) was slow because each config started a process and so a
+  CUDA context; it now runs in-process and the self-test prints the start-up cost and per-stage times.
+- NOT yet run on a GPU: the FFmpeg `-cuda 1` leg (`AV1C_FFMPEG_CUDA=1 scripts/test_ffmpeg.sh`), and anything after the ME rewrite is CPU-side (loop filters,
+  larger blocks) and unaffected by the GPU path.
+- Untuned: one thread per 8x8 block with global-memory loads; next steps are shared-memory tiles, byte-packed SADs, an HME pyramid and multi-reference
+  (see docs/REFERENCES.md). The 8x8 DCT/quant kernel exists for the kernel test only. Search range must stay <= 127 (packed sort key).
 
 ## NOT IMPLEMENTED YET (rough priority)
 1. Coded blocks and transforms above 16x16 (32/64-point DCT with the dequant shift, rectangular blocks), intra 32x32 and larger, ADST/identity transform types, tx-size selection/splitting.
