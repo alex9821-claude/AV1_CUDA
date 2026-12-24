@@ -210,7 +210,7 @@ static void write_txb(T *t, int plane, int n, const Q *q, int dc_ctx, int az_ctx
 
 /* ---- shared residual path for intra and inter blocks (recon planes already hold the prediction) ---- */
 static int dc_pred(const uint8_t *rec, int rs, int n, int have_a, int have_l) {   /* spec 7.11.2.5 */
-    int sum = 0, lg = n == 8 ? 3 : 2;
+    int sum = 0, lg = n == 16 ? 4 : n == 8 ? 3 : 2;
     if (have_a) for (int i = 0; i < n; i++) sum += rec[-rs + i];
     if (have_l) for (int i = 0; i < n; i++) sum += rec[i * rs - 1];
     if (have_a && have_l) return (sum + n) >> (lg + 1);
@@ -278,26 +278,30 @@ static void write_residual(T *t, int r, int c, int n4, const Q q[3], int skip, i
     }
 }
 
-/* ---- intra luma modes: DC, V, H, SMOOTH, SMOOTH_V, SMOOTH_H, PAETH (all at 8x8; V/H with angle delta 0) ---- */
+/* ---- intra luma modes: DC, V, H, SMOOTH, SMOOTH_V, SMOOTH_H, PAETH at 8x8 and 16x16 (V/H with angle delta 0) ---- */
 enum { P_DC = 0, P_V = 1, P_H = 2, P_SMOOTH = 9, P_SMOOTH_V = 10, P_SMOOTH_H = 11, P_PAETH = 12 };
 static const uint8_t sm_w8[8] = { 255, 197, 146, 105, 73, 50, 37, 32 };
+static const uint8_t sm_w16[16] = { 255, 225, 196, 170, 145, 123, 102, 84, 68, 54, 43, 33, 26, 20, 17, 16 };
 
-/* 8x8 Hadamard sum of absolute transformed differences between the source block and a prediction. */
-static int satd8(T *t, int x, int y, const uint8_t *pred) {
-    tile_job *j = t->job; int m[64];
-    for (int yy = 0; yy < 8; yy++) for (int xx = 0; xx < 8; xx++) {
-        int sx = x + xx < j->width ? x + xx : j->width - 1, sy = y + yy < j->height ? y + yy : j->height - 1;
-        m[yy * 8 + xx] = (int)j->src[0][sy * j->src_stride[0] + sx] - pred[yy * 8 + xx];
-    }
-    for (int pass = 0; pass < 2; pass++)
-        for (int i = 0; i < 8; i++) {
-            int *v[8]; for (int k = 0; k < 8; k++) v[k] = pass ? &m[k * 8 + i] : &m[i * 8 + k];
-            for (int len = 1; len < 8; len <<= 1)
-                for (int k = 0; k < 8; k += 2 * len) for (int u = k; u < k + len; u++) {
-                    int a = *v[u], b = *v[u + len]; *v[u] = a + b; *v[u + len] = a - b; }
+/* Hadamard SATD of (source - pred) over an n x n block, as the sum over 8x8 tiles; pred is n*n with stride n. */
+static int satd_n(T *t, int x, int y, int n, const uint8_t *pred) {
+    tile_job *j = t->job; int total = 0;
+    for (int ty = 0; ty < n; ty += 8) for (int tx = 0; tx < n; tx += 8) {
+        int m[64];
+        for (int yy = 0; yy < 8; yy++) for (int xx = 0; xx < 8; xx++) {
+            int sx = x + tx + xx < j->width ? x + tx + xx : j->width - 1, sy = y + ty + yy < j->height ? y + ty + yy : j->height - 1;
+            m[yy * 8 + xx] = (int)j->src[0][sy * j->src_stride[0] + sx] - pred[(ty + yy) * n + tx + xx];
         }
-    int s = 0; for (int k = 0; k < 64; k++) s += abs(m[k]);
-    return s;
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < 8; i++) {
+                int *v[8]; for (int k = 0; k < 8; k++) v[k] = pass ? &m[k * 8 + i] : &m[i * 8 + k];
+                for (int len = 1; len < 8; len <<= 1)
+                    for (int k = 0; k < 8; k += 2 * len) for (int u = k; u < k + len; u++) {
+                        int a = *v[u], b = *v[u + len]; *v[u] = a + b; *v[u + len] = a - b; }
+            }
+        for (int k = 0; k < 64; k++) total += abs(m[k]);
+    }
+    return total;
 }
 /* cost in bits of coding `sym` with an inverse-CDF (current adaptive state) */
 static float sym_bits(const AomCdfProb *icdf, int sym) {
@@ -305,24 +309,25 @@ static float sym_bits(const AomCdfProb *icdf, int sym) {
     return -log2f((float)p / CDF_PROB_TOP);
 }
 
-/* Edge arrays per spec 7.11.2: ab[0] = AboveRow[-1], ab[1+i] = AboveRow[i]; left[i] = LeftCol[i] (8 samples). */
-static void intra_edges(const uint8_t *rec, int rs, int have_a, int have_l, int *ab, int *left) {
-    for (int i = 0; i < 8; i++) {
+/* Edge arrays per spec 7.11.2: ab[0] = AboveRow[-1], ab[1+i] = AboveRow[i]; left[i] = LeftCol[i] (n samples). */
+static void intra_edges(const uint8_t *rec, int rs, int have_a, int have_l, int n, int *ab, int *left) {
+    for (int i = 0; i < n; i++) {
         ab[1 + i] = have_a ? rec[-rs + i] : have_l ? rec[-1] : 127;
         left[i] = have_l ? rec[i * rs - 1] : have_a ? rec[-rs] : 129;
     }
     ab[0] = (have_a && have_l) ? rec[-rs - 1] : have_a ? rec[-rs] : have_l ? rec[-1] : 128;
 }
 
-static void intra_pred8(int mode, const int *ab, const int *left, uint8_t *dst, int ds) {
-    for (int i = 0; i < 8; i++) for (int j = 0; j < 8; j++) {
+static void intra_pred(int mode, int n, const int *ab, const int *left, uint8_t *dst, int ds) {
+    const uint8_t *w = n == 16 ? sm_w16 : sm_w8;
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {
         int v;
         switch (mode) {
         case P_V: v = ab[1 + j]; break;
         case P_H: v = left[i]; break;
-        case P_SMOOTH: v = (sm_w8[i] * ab[1 + j] + (256 - sm_w8[i]) * left[7] + sm_w8[j] * left[i] + (256 - sm_w8[j]) * ab[8] + 256) >> 9; break;
-        case P_SMOOTH_V: v = (sm_w8[i] * ab[1 + j] + (256 - sm_w8[i]) * left[7] + 128) >> 8; break;
-        case P_SMOOTH_H: v = (sm_w8[j] * left[i] + (256 - sm_w8[j]) * ab[8] + 128) >> 8; break;
+        case P_SMOOTH: v = (w[i] * ab[1 + j] + (256 - w[i]) * left[n - 1] + w[j] * left[i] + (256 - w[j]) * ab[n] + 256) >> 9; break;
+        case P_SMOOTH_V: v = (w[i] * ab[1 + j] + (256 - w[i]) * left[n - 1] + 128) >> 8; break;
+        case P_SMOOTH_H: v = (w[j] * left[i] + (256 - w[j]) * ab[n] + 128) >> 8; break;
         default: {                                              /* PAETH */
             int base = ab[1 + j] + left[i] - ab[0];
             int pl = abs(base - left[i]), pt = abs(base - ab[1 + j]), ptl = abs(base - ab[0]);
@@ -333,36 +338,40 @@ static void intra_pred8(int mode, const int *ab, const int *left, uint8_t *dst, 
     }
 }
 
-static void code_block(T *t, int r, int c) {
+/* Mode decision: Hadamard SATD of the residual + lambda * actual signalling cost. lambda = 1.0 * ac_q was tuned
+ * with scripts/bdrate.py on edge/smooth/static/sub-pel clips. Writes the chosen prediction (n*n, stride n) to pred. */
+static int choose_intra_mode(T *t, int r, int c, int n, uint8_t *pred) {
     tile_job *j = t->job;
-    int have_a = r > 0, have_l = c > 0;
-    for (int p = 1; p < 3; p++) {                               /* chroma: DC prediction, 4x4 */
-        int rs = j->recon_stride[p];
-        uint8_t *rec = j->recon[p] + (size_t)(r * 2) * rs + (c * 2);
-        int pv = dc_pred(rec, rs, 4, have_a, have_l);
-        for (int yy = 0; yy < 4; yy++) memset(rec + (size_t)yy * rs, pv, 4);
-    }
-    /* luma: pick the mode with the lowest SAD + rate estimate */
-    const int rs0 = j->recon_stride[0], x = c * 4, y = r * 4;
-    uint8_t *rec0 = j->recon[0] + (size_t)y * rs0 + x;
-    int ab[9], left[8]; intra_edges(rec0, rs0, have_a, have_l, ab, left);
+    const int have_a = r > 0, have_l = c > 0, rs0 = j->recon_stride[0], x = c * 4, y = r * 4;
+    const uint8_t *rec0 = j->recon[0] + (size_t)y * rs0 + x;
+    int ab[17], left[16]; intra_edges(rec0, rs0, have_a, have_l, n, ab, left);
     static const int cand[7] = { P_DC, P_V, P_H, P_SMOOTH, P_SMOOTH_V, P_SMOOTH_H, P_PAETH };
-    /* Mode decision: Hadamard SATD of the residual + lambda * actual signalling cost. lambda = 1.0 * ac_q was tuned
-     * with scripts/bdrate.py on edge/smooth/static/sub-pel clips (lower values gained more on edges but regressed smooth content). */
     const float lam = 1.0f * t->acq + 1.f;
     int ctx_a = intra_mode_context[r > 0 ? MI(t->ymode, r - 1, c) : 0], ctx_l = intra_mode_context[c > 0 ? MI(t->ymode, r, c - 1) : 0];
-    int ymode = P_DC; float best = 1e30f; uint8_t tmp[64];
+    int ymode = P_DC; float best = 1e30f; uint8_t tmp[256];
     for (int k = 0; k < 7; k++) {
-        if (cand[k] == P_DC) { int pv = dc_pred(rec0, rs0, 8, have_a, have_l); memset(tmp, pv, 64); }
-        else intra_pred8(cand[k], ab, left, tmp, 8);
+        if (cand[k] == P_DC) { int pv = dc_pred(rec0, rs0, n, have_a, have_l); memset(tmp, pv, (size_t)n * n); }
+        else intra_pred(cand[k], n, ab, left, tmp, n);
         float bits = sym_bits(t->kf_y[ctx_a][ctx_l], cand[k]) + ((cand[k] == P_V || cand[k] == P_H) ? sym_bits(t->angle_delta[cand[k] - 1], 3) : 0.f);
-        float dist = satd8(t, x, y, tmp) / 8.f;
-        float cost = dist + lam * bits;
-        if (cost < best) { best = cost; ymode = cand[k]; }
+        float cost = satd_n(t, x, y, n, tmp) / 8.f + lam * bits;
+        if (cost < best) { best = cost; ymode = cand[k]; memcpy(pred, tmp, (size_t)n * n); }
     }
-    if (ymode == P_DC) { int pv = dc_pred(rec0, rs0, 8, have_a, have_l); for (int yy = 0; yy < 8; yy++) memset(rec0 + (size_t)yy * rs0, pv, 8); }
-    else intra_pred8(ymode, ab, left, rec0, rs0);
-    Q q[3]; int skip = do_residual(t, r, c, 2, q);
+    return ymode;
+}
+
+static void code_block(T *t, int r, int c, int n4) {
+    tile_job *j = t->job;
+    const int n = n4 * 4, have_a = r > 0, have_l = c > 0;
+    for (int p = 1; p < 3; p++) {                               /* chroma: DC prediction */
+        int rs = j->recon_stride[p], cn = n4 * 2;
+        uint8_t *rec = j->recon[p] + (size_t)(r * 2) * rs + (c * 2);
+        int pv = dc_pred(rec, rs, cn, have_a, have_l);
+        for (int yy = 0; yy < cn; yy++) memset(rec + (size_t)yy * rs, pv, (size_t)cn);
+    }
+    uint8_t pred[256]; int ymode = choose_intra_mode(t, r, c, n, pred);
+    const int rs0 = j->recon_stride[0]; uint8_t *rec0 = j->recon[0] + (size_t)(r * 4) * rs0 + c * 4;
+    for (int yy = 0; yy < n; yy++) memcpy(rec0 + (size_t)yy * rs0, pred + yy * n, (size_t)n);
+    Q q[3]; int skip = do_residual(t, r, c, n4, q);
 
     int sctx = (r > 0 ? MI(t->skip, r - 1, c) : 0) + (c > 0 ? MI(t->skip, r, c - 1) : 0);
     ec_symbol(&t->ec, skip, t->skipc[sctx], 2);
@@ -370,11 +379,12 @@ static void code_block(T *t, int r, int c) {
     int l = intra_mode_context[c > 0 ? MI(t->ymode, r, c - 1) : 0];
     ec_symbol(&t->ec, ymode, t->kf_y[a][l], INTRA_MODES);
     if (ymode == P_V || ymode == P_H) ec_symbol(&t->ec, 3, t->angle_delta[ymode - 1], 7);   /* angle_delta_y = 0 */
-    ec_symbol(&t->ec, 0 /* UV_DC_PRED */, t->uv[1][ymode], UV_INTRA_MODES);               /* CfL allowed for 8x8 */
-    write_residual(t, r, c, 2, q, skip, 0, ymode);
-    for (int dr = 0; dr < 2; dr++) for (int dc = 0; dc < 2; dc++) {
+    ec_symbol(&t->ec, 0 /* UV_DC_PRED */, t->uv[1][ymode], UV_INTRA_MODES);               /* CfL allowed up to 32x32 */
+    write_residual(t, r, c, n4, q, skip, 0, ymode);
+    const int lg = n4 == 4 ? 2 : 1;
+    for (int dr = 0; dr < n4; dr++) for (int dc = 0; dc < n4; dc++) {
         MI(t->skip, r + dr, c + dc) = (uint8_t)skip; MI(t->ymode, r + dr, c + dc) = (uint8_t)ymode;
-        MI(t->wlog2, r + dr, c + dc) = 1; MI(t->hlog2, r + dr, c + dc) = 1;
+        MI(t->wlog2, r + dr, c + dc) = (uint8_t)lg; MI(t->hlog2, r + dr, c + dc) = (uint8_t)lg;
     }
 }
 
@@ -752,15 +762,45 @@ static int prefer_coded16(T *t, int r, int c) {
     return b16 < b8;
 }
 
+/* residual of the luma n x n block at (x,y) against a prediction buffer (stride ps), quantized */
+static void quant_from_pred(T *t, int x, int y, int n, const uint8_t *pred, int ps, Q *q) {
+    tile_job *j = t->job; int16_t res[256];
+    for (int yy = 0; yy < n; yy++) for (int xx = 0; xx < n; xx++) {
+        int sx = x + xx < j->width ? x + xx : j->width - 1, sy = y + yy < j->height ? y + yy : j->height - 1;
+        res[yy * n + xx] = (int16_t)(j->src[0][sy * j->src_stride[0] + sx] - pred[yy * ps + xx]);
+    }
+    quantize(t, res, n, q);
+}
+
+/* Intra frames: code the 16x16 block as one block (16x16 transform) instead of four 8x8 blocks? Compared with the SAME
+ * 16x16 prediction, so only the transform size differs: estimated residual bits of one 16x16 transform against four 8x8
+ * ones, plus per-block overhead. */
+static int prefer_intra16(T *t, int r, int c) {
+    tile_job *j = t->job;
+    if (j->is_inter || r + 4 > t->mi_rows || c + 4 > t->mi_cols) return 0;
+    if (j->debug_random_mv) return rnd(t) % 3 == 0;                 /* test mode: exercise the syntax often */
+    uint8_t pred[256]; choose_intra_mode(t, r, c, 16, pred);
+    Q q16; quant_from_pred(t, c * 4, r * 4, 16, pred, 16, &q16);
+    float b16 = 10.f + est_bits(&q16, 16), b8 = 4 * 10.f;
+    for (int i = 0; i < 2; i++) for (int k = 0; k < 2; k++) {
+        Q q8; quant_from_pred(t, c * 4 + k * 8, r * 4 + i * 8, 8, pred + i * 8 * 16 + k * 8, 16, &q8);
+        b8 += est_bits(&q8, 8);
+    }
+    /* The four-8x8 path can also choose per-block modes, which this same-prediction estimate ignores, so it is favoured:
+     * factor 0.8 was tuned with scripts/bdrate.py (1.0 regressed the busy edges clip by 5%; 0.7 and below gave up smooth-content gains). */
+    return b16 < b8 * 0.8f;
+}
+
 static void decode_partition(T *t, int r, int c, int n4) {
     if (r >= t->mi_rows || c >= t->mi_cols) return;
     if (n4 > 2) {
         LargeDec d = decide_large(t, r, c, n4);
         if (d.ok) { write_partition(t, r, c, n4, PART_NONE); emit_large(t, r, c, n4, &d); return; }
     }
+    if (n4 == 4 && prefer_intra16(t, r, c)) { write_partition(t, r, c, n4, PART_NONE); code_block(t, r, c, 4); return; }
     if (n4 == 4 && prefer_coded16(t, r, c)) { write_partition(t, r, c, n4, PART_NONE); code_block_inter(t, r, c, 4); return; }
     write_partition(t, r, c, n4, n4 == 2 ? PART_NONE : PART_SPLIT);
-    if (n4 == 2) { if (t->job->is_inter) code_block_inter(t, r, c, 2); else code_block(t, r, c); return; }
+    if (n4 == 2) { if (t->job->is_inter) code_block_inter(t, r, c, 2); else code_block(t, r, c, 2); return; }
     int h = n4 >> 1;
     decode_partition(t, r, c, h); decode_partition(t, r, c + h, h);
     decode_partition(t, r + h, c, h); decode_partition(t, r + h, c + h, h);
