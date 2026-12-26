@@ -23,7 +23,7 @@ The closest prior art for this project's GPU side. What it does and what we take
 A compact Rust encoder whose modules map one-to-one onto the spec, making it a good cross-reference.
 
 * **Deblocking (`deblock.rs`)**: used to cross-check our implementation (levels, edge/size selection, the 4/6/8/14-tap kernels). Done.
-* **CDEF (`cdef.rs`) and loop restoration (`lrf.rs`)**: CDEF is done and was cross-checked against `cdef.rs`; loop restoration is next. Both pick
+* **CDEF (`cdef.rs`) and loop restoration (`lrf.rs`)**: CDEF is done and was cross-checked against `cdef.rs`; loop restoration (Wiener) is done and was cross-checked against `lrf.rs`; the self-guided filter is next. Both pick
   strengths per frame by SSE against the source, exactly the approach used for our deblock levels.
 * **Speed presets (`SpeedSettings`)**: bundles multi-reference, segmentation level, CDEF/LRF on/off, scene-detection mode, RDO lookahead depth,
   partition range, TX options (reduced tx set, tx-domain distortion/rate, RDO tx decision, inter tx split) and motion options (SATD sub-pel,
@@ -41,7 +41,7 @@ A compact Rust encoder whose modules map one-to-one onto the spec, making it a g
 
 1. **ME v2 (done, GPU run pending):** open-loop source-vs-source, 8/16/32/64 SAD hierarchy, device-resident reference. Next: HME pyramid and wider
    search, `__vsadu4`/shared-memory tuning, multi-reference in one launch, multi-stream prefetch.
-2. **Loop restoration** (CDEF done), with per-frame search; port deblock/CDEF/LR analysis to the GPU (data parallel); per-64x64 CDEF strength indices.
+2. **Self-guided restoration / switchable** (Wiener done), per-64x64 CDEF strength indices; port deblock/CDEF/LR analysis to the GPU (data parallel); per-64x64 CDEF strength indices.
 3. Coded blocks and transforms above 8x8; directional intra with edge filtering; intra blocks in inter frames.
 4. Multi-reference and bidirectional prediction with hidden (alt-ref) frames, temporal filtering using ME results.
 5. Presets, segmentation/AQ, scene-change and lookahead, two-pass and VBV rate control.

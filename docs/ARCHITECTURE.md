@@ -16,6 +16,10 @@
    in place to the reconstruction. Intra prediction inside the frame used the unfiltered pixels; the filtered frame becomes the reference.
 3c. **CDEF** (`cdef.c`): on the deblocked frame, per-8x8 direction/variance, then one strength set per frame is searched against the source and
    the filter applied. Neighbouring pixels are read from the deblocked (unfiltered-by-CDEF) frame, so filtering needs separate in/out buffers.
+3d. **Loop restoration** (`lr.c`): from the CDEF output and the saved deblocked frame, a least-squares Wiener filter per plane is fitted, run
+   over the plane, and kept per unit where it reduces error by more than its rate. Because the unit flags and coefficients are coded at the START of
+   each superblock but depend on the finished frame, `tile_begin` records the tile's symbols in a log and `tile_finish` range-codes it,
+   inserting the restoration syntax at the superblock markers.
 4. **Packaging** (`obu.c`): temporal delimiter, sequence header on key frames, one OBU_FRAME with header + tile data.
 5. **Reference update**: the reconstruction is copied to the reference buffer.
 
