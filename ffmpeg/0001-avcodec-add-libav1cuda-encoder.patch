@@ -60,10 +60,10 @@ index fe2499b..6a3a970 100644
  extern const FFCodec ff_libsvtjpegxs_decoder;
 diff --git a/libavcodec/libav1cuda.c b/libavcodec/libav1cuda.c
 new file mode 100644
-index 0000000..e2f158a
+index 0000000..239ad56
 --- /dev/null
 +++ b/libavcodec/libav1cuda.c
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,179 @@
 +/*
 + * AV1 encoding via the av1cuda library (https://github.com/ -- see README of the av1cuda project)
 + *
@@ -104,6 +104,7 @@ index 0000000..e2f158a
 +    int use_cuda;     /* request the CUDA backend (falls back to the CPU) */
 +    int deblock;      /* deblocking filter */
 +    int cdef;         /* constrained directional enhancement filter */
++    int lr;           /* loop restoration */
 +} Av1CudaContext;
 +
 +static av_cold int av1cuda_init(AVCodecContext *avctx)
@@ -125,6 +126,7 @@ index 0000000..e2f158a
 +    cfg.use_cuda = s->use_cuda;
 +    cfg.disable_deblock = !s->deblock;
 +    cfg.disable_cdef = !s->cdef;
++    cfg.disable_lr = !s->lr;
 +    /* FFmpeg convention: gop_size 0 = intra only, <0 = unlimited. av1cuda: keyint 1 = intra only, 0 = unlimited. */
 +    cfg.keyint   = avctx->gop_size < 0 ? 0 : avctx->gop_size == 0 ? 1 : avctx->gop_size;
 +    cfg.me_range = s->me_range;
@@ -207,6 +209,7 @@ index 0000000..e2f158a
 +    { "cuda",     "Use the CUDA backend for motion search if available",   OFFSET(use_cuda), AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
 +    { "deblock",  "Enable the deblocking filter",                          OFFSET(deblock),  AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
 +    { "cdef",     "Enable CDEF (constrained directional enhancement)",     OFFSET(cdef),     AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
++    { "lr",       "Enable loop restoration (Wiener filter)",              OFFSET(lr),       AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
 +    { NULL },
 +};
 +

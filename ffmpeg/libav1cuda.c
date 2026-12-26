@@ -38,6 +38,7 @@ typedef struct Av1CudaContext {
     int use_cuda;     /* request the CUDA backend (falls back to the CPU) */
     int deblock;      /* deblocking filter */
     int cdef;         /* constrained directional enhancement filter */
+    int lr;           /* loop restoration */
 } Av1CudaContext;
 
 static av_cold int av1cuda_init(AVCodecContext *avctx)
@@ -59,6 +60,7 @@ static av_cold int av1cuda_init(AVCodecContext *avctx)
     cfg.use_cuda = s->use_cuda;
     cfg.disable_deblock = !s->deblock;
     cfg.disable_cdef = !s->cdef;
+    cfg.disable_lr = !s->lr;
     /* FFmpeg convention: gop_size 0 = intra only, <0 = unlimited. av1cuda: keyint 1 = intra only, 0 = unlimited. */
     cfg.keyint   = avctx->gop_size < 0 ? 0 : avctx->gop_size == 0 ? 1 : avctx->gop_size;
     cfg.me_range = s->me_range;
@@ -141,6 +143,7 @@ static const AVOption options[] = {
     { "cuda",     "Use the CUDA backend for motion search if available",   OFFSET(use_cuda), AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
     { "deblock",  "Enable the deblocking filter",                          OFFSET(deblock),  AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
     { "cdef",     "Enable CDEF (constrained directional enhancement)",     OFFSET(cdef),     AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
+    { "lr",       "Enable loop restoration (Wiener filter)",              OFFSET(lr),       AV_OPT_TYPE_BOOL, { .i64 = 1   }, 0, 1,   VE },
     { NULL },
 };
 
