@@ -4,6 +4,8 @@
 #include "tile.h"
 #include "deblock.h"
 #include "cdef.h"
+#include "lr.h"
+#include "qtables.h"
 #include <math.h>
 #include <time.h>
 #include <stdlib.h>
@@ -19,6 +21,7 @@ struct av1c_encoder {
     uint8_t *recon[3];
     int recon_stride[3];
     uint8_t *pkt; size_t pkt_size;     /* pending packet */
+    uint8_t *deb[3];                   /* deblocked frame kept for loop restoration (stripe boundaries read it) */
     uint8_t *ref[3]; int have_ref;     /* previous reconstruction (LAST), padded like recon */
     me_hier_out me;                    /* open-loop motion results (see kernels.h) */
     double rc_q, kf_bits, total_budget, total_spent;   /* rate control state */
@@ -152,7 +155,8 @@ av1c_encoder *av1c_create(const av1c_config *cfg) {
     }
     for (int p = 0; p < 3; p++) {
         e->ref[p] = calloc((size_t)e->recon_stride[p] * ((e->mi_rows * 4) >> (p > 0)), 1);
-        if (!e->ref[p]) { av1c_destroy(e); return NULL; }
+        e->deb[p] = calloc((size_t)e->recon_stride[p] * ((e->mi_rows * 4) >> (p > 0)), 1);
+        if (!e->ref[p] || !e->deb[p]) { av1c_destroy(e); return NULL; }
     }
     if (me_out_alloc(&e->me, cfg->width, cfg->height)) { av1c_destroy(e); return NULL; }
     if (e->cfg.me_range <= 0) e->cfg.me_range = 16;
@@ -165,7 +169,7 @@ av1c_encoder *av1c_create(const av1c_config *cfg) {
 void av1c_destroy(av1c_encoder *e) {
     if (!e) return;
     if (e->ctx) e->be->destroy(e->ctx);
-    for (int p = 0; p < 3; p++) { free(e->recon[p]); free(e->ref[p]); }
+    for (int p = 0; p < 3; p++) { free(e->recon[p]); free(e->ref[p]); free(e->deb[p]); }
     me_out_free(&e->me);
     free(e->pkt); free(e);
 }
@@ -203,6 +207,8 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
         lf[0] = lf[1] = deblock_search(e, &info, 0, f->plane[0], f->stride[0]);
         if (lf[0]) { lf[2] = deblock_search(e, &info, 1, f->plane[1], f->stride[1]); lf[3] = deblock_search(e, &info, 2, f->plane[2], f->stride[2]); }
     }
+    if (!e->cfg.disable_lr)                                         /* loop restoration reads the deblocked, pre-CDEF frame */
+        for (int p = 0; p < 3; p++) memcpy(e->deb[p], e->recon[p], (size_t)e->recon_stride[p] * ((e->mi_rows * 4) >> (p > 0)));
     CdefParams cdp; memset(&cdp, 0, sizeof cdp); cdp.damping = 3 + (fq >> 6);
     if (!e->cfg.disable_cdef && j.out_mi) {
         const size_t n = (size_t)e->mi_rows * e->mi_cols;
@@ -210,10 +216,25 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
         cdef_search_apply(e, &info, f, cdp.damping, &cdp);
     }
     const int cdefv[5] = { cdp.damping, cdp.y_pri, cdp.y_sec, cdp.uv_pri, cdp.uv_sec };
+    LrPlan lrp; memset(&lrp, 0, sizeof lrp); int lrv[5] = { 0, 0, 0, 0, 0 }, lr_ok = 0;
+    if (!e->cfg.disable_lr) {
+        const int area = e->cfg.width * e->cfg.height;
+        int us = area >= 1280 * 720 ? 2 : area >= 640 * 360 ? 1 : 0, uvs = 0;
+        if (e->cfg.debug_random_mv) { us = e->frame_count % 3; uvs = us > 0 ? (e->frame_count / 3) & 1 : 0; }   /* test mode: cover every unit size */
+        if (lr_plan_init(&lrp, e->cfg.width, e->cfg.height, us, uvs) == 0) {
+            lr_ok = 1;
+            const uint8_t *deb[3] = { e->deb[0], e->deb[1], e->deb[2] }, *src[3] = { f->plane[0], f->plane[1], f->plane[2] };
+            uint8_t *cd[3] = { e->recon[0], e->recon[1], e->recon[2] };
+            const int st[3] = { e->recon_stride[0], e->recon_stride[1], e->recon_stride[2] }, ss[3] = { f->stride[0], f->stride[1], f->stride[2] };
+            lr_search_apply(&lrp, deb, cd, st, src, ss, ac_qlookup[fq]);
+            for (int i = 0; i < 3; i++) lrv[i] = lrp.type[i];
+            if (lrv[0] || lrv[1] || lrv[2]) { lrv[3] = us; lrv[4] = lrv[1] || lrv[2] ? uvs : 0; }
+        }
+    }
     free(j.out_mi); j.out_mi = NULL;
-    r = tile_finish(tc, NULL, &tile, &tsz); if (r) return r;
+    r = tile_finish(tc, lr_ok ? &lrp : NULL, &tile, &tsz); lr_plan_free(&lrp); if (r) return r;
     uint8_t *frame; size_t fsz;
-    r = obu_write_frame(e->cfg.width, e->cfg.height, fq, !e->adapt, is_key, lf, cdefv, tile, tsz, &frame, &fsz);
+    r = obu_write_frame(e->cfg.width, e->cfg.height, fq, !e->adapt, is_key, lf, cdefv, lrv, tile, tsz, &frame, &fsz);
     free(tile); if (r) return AV1C_ERR_ALLOC;
     uint8_t *pkt = malloc(fsz + 64); if (!pkt) { free(frame); return AV1C_ERR_ALLOC; }
     size_t n = (size_t)obu_write_td(pkt);
@@ -234,7 +255,7 @@ int av1c_encode_frame(av1c_encoder *e, const av1c_frame *f, av1c_stats *out) {
             ps[p] = se == 0 ? 99.0 : 10.0 * log10(255.0 * 255.0 * pw * ph / se);
         }
         out->psnr_y = ps[0]; out->psnr_u = ps[1]; out->psnr_v = ps[2];
-        out->nonzero_coeffs = j.nonzero; out->backend = e->be->name; out->bytes = n; out->is_key = is_key; out->qindex = fq; for (int i = 0; i < 4; i++) out->lf_level[i] = lf[i]; for (int i = 0; i < 5; i++) out->cdef[i] = cdefv[i]; out->me_ms = me_ms; out->enc_ms = now_ms() - t0;
+        out->nonzero_coeffs = j.nonzero; out->backend = e->be->name; out->bytes = n; out->is_key = is_key; out->qindex = fq; for (int i = 0; i < 4; i++) out->lf_level[i] = lf[i]; for (int i = 0; i < 5; i++) out->cdef[i] = cdefv[i]; for (int i = 0; i < 5; i++) out->lr[i] = lrv[i]; out->me_ms = me_ms; out->enc_ms = now_ms() - t0;
         out->inter_blocks = j.inter_blocks; out->skip_blocks = j.skip_blocks; out->newmv_blocks = j.newmv_blocks;
         out->nearest_blocks = j.nearest_blocks; out->zero_blocks = j.zero_blocks; out->large_blocks = j.large_blocks;
     }

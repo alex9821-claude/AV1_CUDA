@@ -26,6 +26,7 @@ typedef struct av1c_config {
                                    only the starting point and the quantizer is adapted frame by frame. */
     int disable_deblock;        /* 1 = turn the deblocking filter off (default 0: on, levels chosen per frame) */
     int disable_cdef;           /* 1 = turn CDEF off (default 0: on, one strength set chosen per frame) */
+    int disable_lr;             /* 1 = turn loop restoration (Wiener) off (default 0: on, per-unit decisions) */
 } av1c_config;
 
 typedef struct av1c_frame {     /* 8-bit 4:2:0 planar */
@@ -42,6 +43,7 @@ typedef struct av1c_stats {
     int qindex;                 /* quantizer index used for this frame */
     int lf_level[4];            /* deblocking levels: luma vertical, luma horizontal, U, V */
     int cdef[5];                /* CDEF: damping, luma primary, luma secondary, chroma primary, chroma secondary */
+    int lr[5];                  /* restoration: type Y/U/V (0 none, 2 Wiener), unit-size shift, chroma shift */
     uint64_t inter_blocks, skip_blocks, newmv_blocks, nearest_blocks, zero_blocks, large_blocks;
     double me_ms, enc_ms;       /* wall time: motion search only / whole av1c_encode_frame */
     const char *backend;        /* "cpu" or "cuda" */

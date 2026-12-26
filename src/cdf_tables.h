@@ -65,6 +65,7 @@ typedef uint16_t AomCdfProb;
 #define MV_FP_SIZE 4
 #define MV_OFFSET_BITS 10
 #define MV_JOINTS 4
+#define RESTORE_SWITCHABLE_TYPES 3
 typedef struct NmvComponent {
     AomCdfProb classes_cdf[CDF_SIZE(MV_CLASSES)];
     AomCdfProb class0_fp_cdf[CLASS0_SIZE][CDF_SIZE(MV_FP_SIZE)];
@@ -527,6 +528,18 @@ static const AomCdfProb av1_default_eob_multi256_cdfs[TOKEN_CDF_Q_CTXS][PLANE_TY
       {AOM_CDF9( 2453,  4474,  6307,  8777, 16474, 22975, 29000, 31547)}},
      {{AOM_CDF9(23110, 24597, 27140, 28894, 30167, 30927, 31392, 32094)},
       {AOM_CDF9( 9998, 17661, 25178, 28097, 31308, 32038, 32403, 32695)}}}
+};
+
+static const AomCdfProb default_wiener_restore_cdf[CDF_SIZE(2)] = {
+    AOM_CDF2(11570)
+};
+
+static const AomCdfProb default_sgrproj_restore_cdf[CDF_SIZE(2)] = {
+    AOM_CDF2(16855)
+};
+
+static const AomCdfProb default_switchable_restore_cdf[CDF_SIZE(RESTORE_SWITCHABLE_TYPES)] = {
+    AOM_CDF3(9413, 22581)
 };
 
 static const AomCdfProb

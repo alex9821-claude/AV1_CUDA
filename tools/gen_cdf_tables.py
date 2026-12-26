@@ -11,7 +11,7 @@ NAMES = [
  "default_partition_cdf", "svt_aom_default_kf_y_mode_cdf", "default_uv_mode_cdf",
  "default_skip_cdfs", "default_intra_ext_tx_cdf", "default_angle_delta_cdf",
  "av1_default_dc_sign_cdfs", "av1_default_txb_skip_cdfs", "av1_default_eob_extra_cdfs",
- "av1_default_eob_multi16_cdfs", "av1_default_eob_multi64_cdfs", "av1_default_eob_multi256_cdfs",
+ "av1_default_eob_multi16_cdfs", "av1_default_eob_multi64_cdfs", "av1_default_eob_multi256_cdfs", "default_wiener_restore_cdf", "default_sgrproj_restore_cdf", "default_switchable_restore_cdf",
  "av1_default_coeff_lps_multi_cdfs", "av1_default_coeff_base_multi_cdfs",
  "av1_default_coeff_base_eob_multi_cdfs",
  "default_intra_inter_cdf", "default_single_ref_cdf", "default_newmv_cdf", "default_zeromv_cdf",
@@ -72,6 +72,7 @@ print("""#define PARTITION_CONTEXTS 20
 #define MV_FP_SIZE 4
 #define MV_OFFSET_BITS 10
 #define MV_JOINTS 4
+#define RESTORE_SWITCHABLE_TYPES 3
 typedef struct NmvComponent {
     AomCdfProb classes_cdf[CDF_SIZE(MV_CLASSES)];
     AomCdfProb class0_fp_cdf[CLASS0_SIZE][CDF_SIZE(MV_FP_SIZE)];

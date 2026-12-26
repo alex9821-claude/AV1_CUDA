@@ -93,7 +93,7 @@ int ec_replay(ec_enc *dst, const ec_log *log, void (*marker)(void *, int, int), 
         const ec_log_entry *g = &log->e[i];
         if (g->kind == 0) { uint16_t cdf[18]; memcpy(cdf, g->cdf, sizeof cdf); ec_symbol(dst, g->sym, cdf, g->nsyms); }
         else if (g->kind == 1) ec_literal(dst, (uint32_t)g->val, g->nsyms);
-        else if (marker) marker(user, g->val >> 16, g->val & 0xffff);
+        else if (marker) { dst->adapt = saved_adapt; marker(user, g->val >> 16, g->val & 0xffff); dst->adapt = 0; }   /* extra syntax adapts as usual */
     }
     dst->adapt = saved_adapt; dst->log = saved_log;
     return dst->err;

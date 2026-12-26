@@ -7,6 +7,7 @@
 #include "qtables.h"
 #include "invtx.h"
 #include "mc.h"
+#include "lr.h"
 #include "../include/av1cuda.h"
 #include <math.h>
 #include <stdlib.h>
@@ -806,7 +807,7 @@ static void decode_partition(T *t, int r, int c, int n4) {
     decode_partition(t, r + h, c, h); decode_partition(t, r + h, c + h, h);
 }
 
-struct tile_ctx { ec_log log; };
+struct tile_ctx { ec_log log; int adapt; };
 
 int tile_begin(tile_job *j, tile_ctx **outctx) {
     init_dct();
@@ -846,6 +847,7 @@ int tile_begin(tile_job *j, tile_ctx **outctx) {
     COPYQ(t->dc_sign, av1_default_dc_sign_cdfs, q);
     tile_ctx *tc = calloc(1, sizeof *tc);
     if (!tc || ec_init(&t->ec, 16)) { free(tc); free(t->mvi); free(t->skip); free(t); return AV1C_ERR_ALLOC; }
+    tc->adapt = j->adapt;
     t->ec.log = &tc->log;                                        /* record symbols; they are range-coded by tile_finish */
     t->ec.adapt = j->adapt; j->nonzero = 0; j->inter_blocks = j->skip_blocks = j->newmv_blocks = j->nearest_blocks = j->zero_blocks = j->large_blocks = 0;
     for (int sr = 0; sr < t->mi_rows; sr += 16)
@@ -865,11 +867,16 @@ int tile_begin(tile_job *j, tile_ctx **outctx) {
 
 void tile_abort(tile_ctx *tc) { if (tc) { ec_log_free(&tc->log); free(tc); } }
 
+typedef struct { ec_enc *ec; LrSyntax st; const LrPlan *lp; } LrMarker;
+static void lr_marker(void *u, int r, int c) { LrMarker *m = u; lr_write_sb(m->ec, &m->st, m->lp, r, c); }
+
 int tile_finish(tile_ctx *tc, const struct LrPlan *lr, uint8_t **out, size_t *size) {
-    (void)lr;
     ec_enc ec;
     if (ec_init(&ec, tc->log.n * 4 + 4096)) { tile_abort(tc); return AV1C_ERR_ALLOC; }
-    ec_replay(&ec, &tc->log, NULL, NULL);
+    ec.adapt = tc->adapt;
+    LrMarker mk; memset(&mk, 0, sizeof mk); mk.ec = &ec; mk.lp = lr; lr_syntax_init(&mk.st);
+    const int has_lr = lr && (lr->type[0] || lr->type[1] || lr->type[2]);
+    ec_replay(&ec, &tc->log, has_lr ? lr_marker : NULL, &mk);
     *out = ec_finish(&ec, size);
     tile_abort(tc);
     return *out ? 0 : AV1C_ERR_ALLOC;
