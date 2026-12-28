@@ -54,21 +54,22 @@ int main(void) {
     if (psnr(img, rec, w * h) < 45) { printf("FAIL: near-lossless roundtrip too lossy\n"); fails++; }
     free(img); free(rec);
 
-    /* ---- integer inverse DCT vs floating point: dequantized coefficients are 8x the orthonormal transform ---- */
-    for (int n = 4; n <= 16; n *= 2) {
+    /* ---- integer inverse DCT vs floating point: dequantized coefficients are 8x the orthonormal transform (4x at 32x32, where
+     * dequantization shifts right by one) ---- */
+    for (int n = 4; n <= 32; n *= 2) {
         int worst = 0;
         for (int trial = 0; trial < 40; trial++) {
-            int32_t co[256] = { 0 }; double ref[256];
+            int32_t co[1024] = { 0 }; double ref[1024];
             int nz = trial == 0 ? 1 : 1 + rand() % 12;                              /* trial 0: DC only */
             for (int k = 0; k < nz; k++) { int i = trial == 0 ? 0 : rand() % (n * n); co[i] = (rand() % 2001) - 1000; }
             for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
                 double sum = 0;
                 for (int v = 0; v < n; v++) for (int u = 0; u < n; u++) if (co[v * n + u])
-                    sum += (co[v * n + u] / 8.0) * (v ? 1.0 : sqrt(0.5)) * (u ? 1.0 : sqrt(0.5)) * (2.0 / n) *
+                    sum += (co[v * n + u] / (n == 32 ? 4.0 : 8.0)) * (v ? 1.0 : sqrt(0.5)) * (u ? 1.0 : sqrt(0.5)) * (2.0 / n) *
                            cos((2 * y + 1) * v * M_PI / (2.0 * n)) * cos((2 * x + 1) * u * M_PI / (2.0 * n));
                 ref[y * n + x] = sum;
             }
-            uint8_t px[256]; memset(px, 128, sizeof px);
+            uint8_t px[1024]; memset(px, 128, sizeof px);
             inv_dct_add(co, n, px, n);
             for (int i = 0; i < n * n; i++) {
                 double e = ref[i] + 128; e = e < 0 ? 0 : e > 255 ? 255 : e;           /* the add clips like the decoder */
