@@ -18,6 +18,11 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
 - Luma 8x8 and chroma 4x4: DC_PRED chroma, DCT_DCT, DCT_DCT, coefficient coding up to the Golomb escape, integer inverse transform (idct4/idct8).
 - Inter (single reference LAST, error-resilient frames): MV candidate stack + mode contexts, NEWMV/NEARESTMV/GLOBALMV,
   MV coding, sub-pel MC (luma 8-tap quarter-pel; chroma 4-tap at 1/8-pel positions, forced by the half-pel chroma motion in the test clips), off-frame references, inter tx type, skip.
+- Coded 32x32 blocks, intra and inter (32-point integer inverse DCT ported mechanically from SVT and unit-tested against float; dequantization
+  shift >>1 and Dequant clip; 1024-entry scan; 11-symbol EOB CDF and 32x32 context offsets from the table generator; 2-type inter transform set,
+  intra DCT-only so no tx type is coded; 16x16 chroma transforms; 32-sample smooth weights): chosen where one 32x32 transform is estimated cheaper
+  than four 16x16 ones (inter: only where the four 16x16 vectors agree; intra bias 0.7 tuned: 0.8 regressed the edges key frames +4%). BD-rate vs
+  16x16-max coding: inter static -21.2%, sub-pel -22.7%, smooth -9.5%, edges -8.3%; key frames static -30.9%, sub-pel -24.2%, smooth -12.5%, edges -0.7%.
 - Intra 16x16 blocks (same predictors at 16x16 incl. 16-sample smooth weights, chroma DC at 8x8, 16x16 transform): chosen when one 16x16 transform of
   the 16x16 prediction is estimated cheaper than four 8x8 transforms (x0.8 bias towards 8x8, tuned: 1.0 regressed the edges clip +5%). Key-frame BD-rate
   vs 8x8-only intra: static -36.9%, sub-pel -30.8%, smooth -17.8%, edges -0.4%.
@@ -66,7 +71,7 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
   (see docs/REFERENCES.md). The 8x8 DCT/quant kernel exists for the kernel test only. Search range must stay <= 127 (packed sort key).
 
 ## NOT IMPLEMENTED YET (rough priority)
-1. Coded blocks and transforms above 16x16 (32/64-point DCT with the dequant shift, rectangular blocks), intra 32x32 and larger, ADST/identity transform types, tx-size selection/splitting.
+1. Coded 64x64 blocks (64-point transform, only 32x32 coefficients coded) and rectangular blocks/transforms, ADST/identity transform types, tx-size selection/splitting inside a block.
 2. Directional intra modes (with edge filter/upsampling, angle deltas), chroma modes beyond DC, CfL, palette, and intra blocks inside inter frames (the block syntax,
    y-mode CDFs by block-size group and the MV-stack 'extra search' are needed first)
    (then re-check the MV-stack "extra search", which is skipped today because every candidate is LAST).
