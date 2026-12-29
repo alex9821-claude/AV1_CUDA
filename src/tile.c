@@ -124,7 +124,12 @@ static void quantize(T *t, const int16_t *res, int n, Q *q) {
     memset(q, 0, sizeof *q);
     for (int i = 0; i < n * n; i++) {
         int qq = i == 0 ? t->dcq : t->acq;
-        int l = (int)floorf(fabsf(co[i]) / qq + 0.42f); if (l > 0xFFFFF) l = 0xFFFFF;
+        /* Dead-zone quantizer: the zero/one decision is made at 0.75 (rounding offset 0.25) so isolated small coefficients are dropped,
+         * higher levels round at 0.48. Tuned with scripts/bdrate.py (a single 0.42 offset: -5..-8% on smooth/static/sub-pel here,
+         * +0.7% on the busy edges clip). */
+        const float v_ = fabsf(co[i]) / qq;
+        int l = v_ < 0.75f ? 0 : (int)floorf(v_ + 0.48f);
+        if (l > 0xFFFFF) l = 0xFFFFF;
         q->lv[i] = co[i] < 0 ? -l : l;
         int64_t m = ((int64_t)l * qq) & 0xFFFFFF; if (n == 32) m >>= 1;                 /* dqDenom: 32x32 dequantizes with >> 1 */
         q->dq[i] = co[i] < 0 ? -(int32_t)(m > 32768 ? 32768 : m) : (int32_t)(m > 32767 ? 32767 : m);   /* Dequant clip to 8+bd bits */

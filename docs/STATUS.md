@@ -56,6 +56,9 @@ dav1d, i.e. dav1d's output == the encoder's own reconstruction. Run it after eve
   integer filter run over the plane, per-unit decision by SSE gain against a ~14-bit rate term. Needs the syntax at superblock starts, which
   depends on the finished frame: solved by the symbol log (tile_begin / tile_finish). dav1d bit-exact on 600 configs (random mode cycles all
   unit sizes and the chroma shift). BD-rate vs without: smooth -10.1% inter / -5.9% key, sub-pel -4.9% / -3.5%, static +0.1%, edges -0.2%.
+- Dead-zone quantizer: zero/one decision at 0.75 (offset 0.25), higher levels round at 0.48 (was a flat 0.42). Swept with scripts/bdrate.py; a single
+  wider offset helped smooth content but hurt the busy clip, the split removes most of that. Inter: static -5.0%, smooth -7.9%, sub-pel -8.2%, edges +0.7%;
+  key frames: -1.9% / -7.6% / -3.4% / +1.7%. (Real RDOQ with actual rate estimates is a backlog item.)
 - Rate control (average bitrate): per-frame quantizer from inter-frame bit feedback with GOP budgeting and a 30-frame drift repayment; key frames at
   q-6. Within ~2% of target on smooth/sub-pel/static clips at 150-1000 kbps (320x192), <=10% worst reachable case; unreachable targets (noise floor,
   q at its limit) saturate instead of oscillating. Decode stays bit-exact with the changing quantizer. Also via FFmpeg `-b:v`.
