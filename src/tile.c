@@ -634,7 +634,7 @@ static void code_block_inter(T *t, int r, int c, int n4) {
                 cr[nc] = j->me_mvy[lv][bi] * 8; cc[nc++] = j->me_mvx[lv][bi] * 8;
             }
         }
-        const int lam = t->acq / 8 + 1;
+        const int lam = t->acq / 16 + 1;           /* SAD units per estimated bit; acq/8 over-weighted vector cost (acq/16: static -2.5%, sub-pel -4.4%, no regressions) */
         int best = 1 << 30;
         uint8_t p8[1024];
 #define EVAL(R, C) do { int m_, i_; int bits_ = classify_mv(&st, (R), (C), &m_, &i_); \
